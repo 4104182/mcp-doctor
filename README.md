@@ -47,16 +47,22 @@ Teams commit `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.roo/mcp.json
 
 ## Installation
 
-Install directly from the `v0.2.0` GitHub Release:
+Install directly from the `v0.3.0` GitHub Release:
 
 ```bash
-pip install git+https://github.com/anjalisrgi/mcp-doctor.git@v0.2.0
+pip install git+https://github.com/anjalisrgi/mcp-doctor.git@v0.3.0
 ```
 
 Or run without installing globally via `uvx`:
 
 ```bash
-uvx --from git+https://github.com/anjalisrgi/mcp-doctor.git@v0.2.0 mcp-doctor --help
+uvx --from git+https://github.com/anjalisrgi/mcp-doctor.git@v0.3.0 mcp-doctor --help
+```
+
+Or run the zero-setup offline demo (catches config leaks + runs the local MCP Compatibility Observatory):
+
+```bash
+mcp-doctor demo --html observatory.html
 ```
 
 From a local checkout:
@@ -73,15 +79,16 @@ mcp-doctor check .
 mcp-doctor check . --strict --json
 ```
 
-### Run opt-in live stdio handshake & context token-budget probe
+### Run bounded live stdio handshake, Observatory & context token-budget probes
 ```bash
-mcp-doctor check . --probe --token-budget 4000
+mcp-doctor check . --probe --token-budget 4000 --max-output-bytes 1048576 --max-stderr-bytes 65536
+mcp-doctor observatory --html docs/observatory.html
 ```
 
 Example output (`mcp-doctor check` on a repo with a leaked token, an unpinned `@latest` server, and a non-portable home path):
 ```text
 Checked 1 config file(s), 2 server(s).
-[ERROR] .mcp.json:1 [github] MCP003: Server 'github' hardcodes GitHub token in env['GITHUB_TOKEN'] (ghp_12...1234); reference an environment variable instead.
+[ERROR] .mcp.json:1 [github] MCP003: Server 'github' hardcodes GitHub token in env['GITHUB_TOKEN'] ([REDACTED]); reference an environment variable instead.
 [WARNING] .mcp.json:1 [github] MCP004: Server 'github' runs unpinned package '@modelcontextprotocol/server-github@latest' via 'npx'; pin an exact version to prevent supply-chain drift.
 [WARNING] .mcp.json:1 [local_db] MCP005: Server 'local_db' uses machine-specific home path '/Users/alice/dev.db'; use relative paths or PATH commands for shared configs.
 ```
@@ -151,21 +158,25 @@ flowchart LR
     PROBE --> REPORT
 ```
 
-## Design Decisions & Limitations
+## Design Decisions, Architecture & Documentation
 
+- [Architecture Overview](docs/architecture.md) · [Design Decisions (ADRs)](docs/design-decisions.md) · [Failure Modes](docs/failure-modes.md) · [Limitations](docs/limitations.md) · [Sample HTML Observatory](docs/observatory.html)
 - **Zero runtime dependencies (`tomllib`, `json`, `subprocess`, `argparse`):** Installs cleanly in restricted CI runners and `uvx` without third-party dependency conflicts; TOML parsing assumes Python 3.11+ stdlib `tomllib` (`.codex/config.toml` falls back gracefully on 3.10 when omitted).
-- **Opt-in live probing (`--probe`):** Static checks never execute configured MCP server binaries by default; server processes are spawned only when `--probe` is explicitly requested, using a staged `initialize` → `notifications/initialized` → paginated `tools/list` handshake with bounded timeouts and child-process cleanup.
-- **Mask-first credential reporting:** Detected tokens (`MCP003`) are redacted to short prefixes/suffixes before formatting terminal, JSON, or GitHub Actions annotations.
-- **Latency & token measurements:** Live `--probe` validates `protocolVersion`, requires valid `tools/list` responses for tool-advertising servers, records round-trip duration (`latency_ms`), and computes deterministic token estimates (`~4` chars/token) without downloading external tokenizers.
+- **Opt-in bounded live probing (`--probe` + `ProbeLimits`):** Static checks never execute configured MCP server binaries by default; server processes are spawned only when `--probe` is explicitly requested, using a staged `initialize` -> `notifications/initialized` -> paginated `tools/list` handshake with `ProbeLimits` byte/line/page/tool caps (`max_output_bytes`, `max_stderr_bytes`, `max_line_bytes`, `max_pages`, `max_tools`) and zero-orphan cleanup.
+- **Mask-first credential reporting:** Detected tokens (`MCP003`) default to `[REDACTED]` (with opt-in `mode="partial"`) before formatting terminal, JSON, or GitHub Actions annotations.
+- **Scheduled & release macOS CI gate:** Runs Ubuntu/Windows across Python `3.10`–`3.13` on every PR and runs `macos-check.yml` weekly plus on releases/tags.
 
-## Performance & Test Coverage
+## Performance & Probe Benchmarks
 
-Measured locally on Python 3.12.10 (Windows 11, 3 warmup + 20 timed trials):
+Measured locally on Python 3.12.10 (Windows 11) using [`benchmarks/run_probe_benchmark.py`](benchmarks/run_probe_benchmark.py):
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **19 passed in 3.92s** |
-| 100-server config parse + static audit (`--no-binary-check`) | **median 36.95 ms** (`p95 38.72 ms`) |
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **27 passed in 13.38s** |
+| Cold-start / warm probe latency | **224.96 ms** cold median · **240.74 ms** warm median (`p95 351.07 ms`, **27.72 KiB** peak) |
+| 250-tool live `tools/list` manifest probe | **592.90 ms** (**353.63 KiB** peak, `8,383` estimated tokens) |
+| Timeout cleanup & flood-limit kill latency | **262.41 ms** timeout · **255.44 ms** flood (**22.05 KiB** peak, **0** orphan subprocesses) |
+| MCP Compatibility Observatory (`mcp-doctor observatory`) | **9 / 9** reference behaviors verified |
 
 ### Scan specific files (CI / pre-commit)
 ```bash
@@ -177,7 +188,7 @@ mcp-doctor scan .mcp.json .cursor/mcp.json --no-binary-check --format github
 ```yaml
 repos:
   - repo: https://github.com/anjalisrgi/mcp-doctor
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: mcp-doctor
 ```
@@ -185,7 +196,7 @@ repos:
 ## GitHub Actions
 
 ```yaml
-- uses: anjalisrgi/mcp-doctor@v0.2.0
+- uses: anjalisrgi/mcp-doctor@v0.3.0
   with:
     path: .
     strict: "true"

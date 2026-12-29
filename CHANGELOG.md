@@ -4,6 +4,17 @@ All notable changes to `mcp-doctor` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- `ProbeLimits` dataclass enforcing `max_output_bytes`, `max_stderr_bytes`, `max_line_bytes`, `max_pages`, and `max_tools` via binary line-bounded reading in `probe_stdio_server` and CLI `--max-*` options.
+- `mcp-doctor observatory` (MCP Compatibility Observatory) running 9 local reference protocol/failure profiles with JSON, table, and standalone HTML dashboard export (`docs/observatory.html`), plus offline `mcp-doctor demo`.
+- Reproducible probe latency, memory, and orphan-PID benchmark (`benchmarks/run_probe_benchmark.py` -> `0` orphan subprocesses).
+- Scheduled weekly and release/tag-gated macOS runs in `.github/workflows/macos-check.yml`, plus architecture/ADR/failure-mode/limitations docs under `docs/`.
+
+### Security
+- Default `mask_secret()` output now returns `"[REDACTED]"` instead of partial prefixes/suffixes (opt-in `mode="partial"` retained cleanly).
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MCP Compatibility Observatory · mcp-doctor</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+  h1 { margin-bottom: 0.25rem; color: #f8fafc; }
+  .meta { color: #94a3b8; margin-bottom: 1.5rem; }
+  .card { background: #1e293b; border-radius: 10px; padding: 1.25rem; border: 1px solid #334155; }
+  table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid #334155; vertical-align: top; }
+  th { color: #93c5fd; font-weight: 600; }
+  .sub { font-size: 0.78rem; color: #94a3b8; margin-top: 0.15rem; }
+  .badge { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-weight: 600; font-size: 0.78rem; }
+  .badge.ok { background: #14532d; color: #86efac; }
+  .badge.fail { background: #7f1d1d; color: #fca5a5; }
+  .detail { color: #cbd5e1; max-width: 280px; font-size: 0.82rem; }
+</style>
+</head>
+<body>
+  <h1>MCP Compatibility Observatory</h1>
+  <div class="meta">mcp-doctor · 9/9 local reference server behaviors verified cleanly</div>
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>Profile</th><th>Protocol</th><th>Init</th><th>Tools</th><th>Pagination</th>
+          <th>Status</th><th>Count</th><th>Latency</th><th>Observation</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>spec-2024-11-05</strong><div class='sub'>Strict initialize -&gt; initialized -&gt; tools/list handshake</div></td><td>2024-11-05</td><td>Pass</td><td>Pass</td><td>Pass</td><td><span class='badge ok'>Expected</span></td><td>1</td><td>233.3 ms</td><td class='detail'>Clean compliant handshake</td></tr><tr><td><strong>spec-2025-11-25-paginated</strong><div class='sub'>Multi-page cursor pagination over 2025-11-25 protocol</div></td><td>2025-11-25</td><td>Pass</td><td>Pass</td><td>Pass</td><td><span class='badge ok'>Expected</span></td><td>2</td><td>221.8 ms</td><td class='detail'>Clean compliant handshake</td></tr><tr><td><strong>spec-2025-06-18-empty</strong><div class='sub'>Valid empty tools list on 2025-06-18 protocol</div></td><td>2025-06-18</td><td>Pass</td><td>Pass</td><td>Pass</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>239.4 ms</td><td class='detail'>Clean compliant handshake</td></tr><tr><td><strong>legacy-protocol</strong><div class='sub'>Unsupported protocol version rejected fail-closed</div></td><td>1999-01-01</td><td>Fail</td><td>N/A</td><td>N/A</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>205.4 ms</td><td class='detail'>Unsupported protocolVersion: &#x27;1999-01-01&#x27;</td></tr><tr><td><strong>tools-error</strong><div class='sub'>JSON-RPC error on tools/list rejected fail-closed</div></td><td>2024-11-05</td><td>Pass</td><td>Rejected</td><td>N/A</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>218.4 ms</td><td class='detail'>tools/list failed: Method not found (code -32601)</td></tr><tr><td><strong>duplicate-cursor</strong><div class='sub'>Repeated pagination cursor terminates without infinite loop</div></td><td>2024-11-05</td><td>Pass</td><td>N/A</td><td>Guarded</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>219.5 ms</td><td class='detail'>Duplicate pagination cursor: &#x27;loop&#x27;</td></tr><tr><td><strong>noisy-stdout</strong><div class='sub'>Non-JSON-RPC stdout banner detected and rejected</div></td><td>2024-11-05</td><td>Pass</td><td>Rejected</td><td>N/A</td><td><span class='badge ok'>Expected</span></td><td>1</td><td>232.7 ms</td><td class='detail'>Server wrote 1 non-JSON-RPC line(s) to stdout.</td></tr><tr><td><strong>stdout-flood</strong><div class='sub'>Bounded stdout byte/line limit terminates oversized stream</div></td><td>n/a</td><td>Fail</td><td>Rejected</td><td>N/A</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>220.4 ms</td><td class='detail'>Resource limit exceeded (max_line_bytes): stdout response line exceeded max_line_bytes (2048 bytes).</td></tr><tr><td><strong>timeout-hang</strong><div class='sub'>Stuck process terminates within deadline and reaps child</div></td><td>n/a</td><td>Fail</td><td>N/A</td><td>N/A</td><td><span class='badge ok'>Expected</span></td><td>0</td><td>369.5 ms</td><td class='detail'>Timed out after 0.3s waiting for MCP initialize response.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>
