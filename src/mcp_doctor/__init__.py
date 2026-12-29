@@ -3,8 +3,14 @@
 from mcp_doctor._version import __version__
 from mcp_doctor.discovery import KNOWN_CONFIG_LAYOUTS, discover_config_files, load_config_file
 from mcp_doctor.models import AuditReport, Finding, ProbeResult, ServerSpec
+from mcp_doctor.observatory import (
+    ObservatoryEntry,
+    render_observatory_html,
+    run_observatory,
+)
 from mcp_doctor.probe import (
     SUPPORTED_PROTOCOL_VERSIONS,
+    ProbeLimits,
     estimate_tokens,
     probe_stdio_server,
 )
@@ -14,6 +20,8 @@ __all__ = [
     "AuditReport",
     "Finding",
     "KNOWN_CONFIG_LAYOUTS",
+    "ObservatoryEntry",
+    "ProbeLimits",
     "ProbeResult",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "ServerSpec",
@@ -25,4 +33,6 @@ __all__ = [
     "load_config_file",
     "mask_secret",
     "probe_stdio_server",
+    "render_observatory_html",
+    "run_observatory",
 ]

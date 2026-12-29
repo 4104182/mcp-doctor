@@ -36,11 +36,17 @@ _HOME_PATH_PATTERN = re.compile(
 _WINDOWS_DRIVE_PATTERN = re.compile(r"^[A-Za-z]:[/\\]")
 
 
-def mask_secret(value: str) -> str:
-    """Mask credential strings so diagnostics never leak raw secrets."""
-    if len(value) <= 10:
-        return "*" * len(value)
-    return f"{value[:6]}...{value[-4:]}"
+def mask_secret(value: str, *, mode: str = "redact") -> str:
+    """Mask credential strings safely (full ``[REDACTED]`` by default; ``partial`` is opt-in)."""
+    if not value:
+        return ""
+    if mode == "partial":
+        if len(value) <= 10:
+            return "*" * len(value)
+        return f"{value[:4]}...{value[-2:]}"
+    if mode != "redact":
+        raise ValueError(f"Unsupported mask mode: {mode!r} (expected 'redact' or 'partial')")
+    return "[REDACTED]"
 
 
 def _looks_like_placeholder_or_ref(value: str) -> bool:

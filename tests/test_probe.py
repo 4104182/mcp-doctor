@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mcp_doctor.cli import main
 from mcp_doctor.models import ServerSpec
-from mcp_doctor.probe import probe_stdio_server
+from mcp_doctor.probe import ProbeLimits, probe_stdio_server
 
 _MOCK_MCP_SERVER = """\
 import json, sys
@@ -429,6 +429,169 @@ time.sleep(30)
                 rc = main(["check", str(root), "--no-binary-check"])
             self.assertEqual(rc, 0)
             self.assertFalse(marker.exists())
+
+    def test_probe_limits_total_stdout_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "stdout_flood.py"
+            srv.write_text(
+                """\
+import json, sys
+for i in range(500):
+    print("noisy log line " + ("A" * 128), flush=True)
+for line in sys.stdin:
+    break
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(
+                _spec(srv, name="stdout-flood"),
+                limits=ProbeLimits(timeout_seconds=2.0, max_output_bytes=2048, max_line_bytes=1024),
+            )
+            self.assertFalse(result.ok)
+            self.assertIn("max_output_bytes", result.error or "")
+            self.assertTrue(any(f.code == "MCP008" and "max_output_bytes" in f.message for f in findings))
+
+    def test_probe_limits_stderr_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "stderr_flood.py"
+            srv.write_text(
+                """\
+import sys, time
+chunk = "STDERR_NOISE_" + ("B" * 512) + "\\n"
+for _ in range(500):
+    sys.stderr.write(chunk)
+    sys.stderr.flush()
+time.sleep(2)
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(
+                _spec(srv, name="stderr-flood"),
+                limits=ProbeLimits(timeout_seconds=2.0, max_stderr_bytes=4096, max_line_bytes=2048),
+            )
+            self.assertFalse(result.ok)
+            self.assertIn("max_stderr_bytes", result.error or "")
+            self.assertTrue(any(f.code == "MCP008" and "max_stderr_bytes" in f.message for f in findings))
+
+    def test_probe_rejects_oversized_response(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "oversized_line.py"
+            srv.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line.strip())
+    if msg.get("method") == "initialize":
+        big_padding = "Z" * 8192
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "padding": big_padding},
+        }), flush=True)
+        break
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(
+                _spec(srv, name="oversized-line"),
+                limits=ProbeLimits(timeout_seconds=2.0, max_line_bytes=2048, max_output_bytes=65536),
+            )
+            self.assertFalse(result.ok)
+            self.assertIn("max_line_bytes", result.error or "")
+            self.assertTrue(any(f.code == "MCP008" and "max_line_bytes" in f.message for f in findings))
+
+    def test_probe_resource_limit_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "limit.pid"
+            srv = Path(tmp) / "flood_then_sleep.py"
+            srv.write_text(
+                f"""\
+import os, time
+with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+for _ in range(200):
+    print("NOISE " + ("C" * 256), flush=True)
+time.sleep(30)
+""",
+                encoding="utf-8",
+            )
+            result, _ = probe_stdio_server(
+                _spec(srv, name="limit-cleanup"),
+                limits=ProbeLimits(timeout_seconds=3.0, max_output_bytes=1024, max_line_bytes=1024),
+            )
+            self.assertFalse(result.ok)
+            self.assertTrue(pid_file.exists())
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            for _ in range(20):
+                if not _is_pid_running(child_pid):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(_is_pid_running(child_pid))
+
+    def test_probe_repeated_cursor_terminates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "repeat_cursor.py"
+            srv.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}},
+        }), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"tools": [{"name": "ping", "description": "Ping."}], "nextCursor": "same-cursor"},
+        }), flush=True)
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(
+                _spec(srv, name="repeat-cursor"),
+                limits=ProbeLimits(timeout_seconds=3.0, max_pages=10),
+            )
+            self.assertFalse(result.ok)
+            self.assertIn("Duplicate pagination cursor", result.error or "")
+            self.assertTrue(any(f.code == "MCP008" for f in findings))
+
+    def test_probe_enforces_max_tools_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "many_tools.py"
+            srv.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}},
+        }), flush=True)
+    elif msg.get("method") == "tools/list":
+        tools = [{"name": f"t_{i}", "description": "tool"} for i in range(5)]
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": tools}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(
+                _spec(srv, name="too-many-tools"),
+                limits=ProbeLimits(timeout_seconds=3.0, max_tools=3),
+            )
+            self.assertFalse(result.ok)
+            self.assertIn("max_tools", result.error or "")
+            self.assertTrue(any("max_tools" in f.message for f in findings))
 
 
 if __name__ == "__main__":
