@@ -8,9 +8,14 @@ from pathlib import Path
 import sys
 
 from mcp_doctor import __version__
-from mcp_doctor.models import AuditReport, Finding
-from mcp_doctor.probe import probe_stdio_server
-from mcp_doctor.rules import audit_workspace
+from mcp_doctor.models import AuditReport, Finding, ServerSpec
+from mcp_doctor.observatory import (
+    format_observatory_text,
+    render_observatory_html,
+    run_observatory,
+)
+from mcp_doctor.probe import ProbeLimits, probe_stdio_server
+from mcp_doctor.rules import audit_servers, audit_workspace
 
 
 def _format_text_report(report: AuditReport) -> str:
@@ -87,13 +92,21 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     report = audit_workspace(root, files=files, check_binaries=not args.no_binary_check)
     if args.probe:
+        limits = ProbeLimits(
+            timeout_seconds=args.timeout,
+            max_output_bytes=args.max_output_bytes,
+            max_stderr_bytes=args.max_stderr_bytes,
+            max_line_bytes=args.max_line_bytes,
+            max_pages=args.max_pages,
+            max_tools=args.max_tools,
+        )
         for server in report.servers:
             if server.command is None:
                 continue
             probe_res, probe_findings = probe_stdio_server(
                 server,
-                timeout_seconds=args.timeout,
                 token_budget=args.token_budget,
+                limits=limits,
             )
             report.probes.append(probe_res)
             report.findings.extend(probe_findings)
@@ -109,6 +122,54 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(_format_text_report(report))
 
     return _exit_code(report, args.strict)
+
+
+def _cmd_observatory(args: argparse.Namespace) -> int:
+    """Run local reference MCP compatibility matrix and optional HTML report."""
+    entries = run_observatory()
+    if getattr(args, "html", None):
+        html_path = Path(args.html)
+        html_path.write_text(render_observatory_html(entries), encoding="utf-8")
+    if getattr(args, "json", False):
+        print(json.dumps({"profiles": [e.to_dict() for e in entries]}, indent=2))
+    else:
+        print(format_observatory_text(entries))
+        if getattr(args, "html", None):
+            print(f"\nWrote HTML Observatory dashboard: {args.html}")
+    return 0 if all(e.matched_expectation for e in entries) else 1
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """Run a 5-second offline demonstration of static config catching + Observatory."""
+    sample_servers = [
+        ServerSpec(
+            name="leaked-github",
+            client="claude-code",
+            config_path=".mcp.json",
+            command="npx",
+            args=("-y", "@modelcontextprotocol/server-github@latest"),
+            env={"GITHUB_TOKEN": "".join(["gh", "p_", "DemoSecretTokenValue1234567890"])},
+        ),
+        ServerSpec(
+            name="portable-local",
+            client="cursor",
+            config_path=".cursor/mcp.json",
+            command="/Users/alice/.local/bin/my-mcp",
+        ),
+    ]
+    findings = audit_servers(sample_servers, check_binaries=False)
+    print("=== Before vs After mcp-doctor Pre-Flight Gate ===")
+    print("Without mcp-doctor: invalid config shipped until runtime server failure.")
+    print(f"With mcp-doctor   : caught {len(findings)} config issue(s) before launching servers:")
+    for item in findings:
+        print(f"  [{item.severity.upper()}] {item.server} ({item.code}): {item.message}")
+    print("")
+    entries = run_observatory()
+    print(format_observatory_text(entries))
+    if getattr(args, "html", None):
+        Path(args.html).write_text(render_observatory_html(entries), encoding="utf-8")
+        print(f"\nWrote demo HTML dashboard: {args.html}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -163,6 +224,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: text)",
     )
     scan_p.set_defaults(func=_cmd_check)
+
+    for sub_parser in (check_p, scan_p):
+        sub_parser.add_argument("--max-output-bytes", type=int, default=1_048_576, help="Max total stdout bytes during --probe")
+        sub_parser.add_argument("--max-stderr-bytes", type=int, default=65_536, help="Max stderr bytes during --probe")
+        sub_parser.add_argument("--max-line-bytes", type=int, default=262_144, help="Max bytes per stdout/stderr line during --probe")
+        sub_parser.add_argument("--max-pages", type=int, default=100, help="Max tools/list pagination pages during --probe")
+        sub_parser.add_argument("--max-tools", type=int, default=10_000, help="Max tools allowed during --probe")
+
+    obs_p = subparsers.add_parser(
+        "observatory",
+        help="Run MCP Compatibility Observatory against versioned reference server fixtures.",
+    )
+    obs_p.add_argument("--json", action="store_true", help="Emit JSON matrix")
+    obs_p.add_argument("--html", default=None, help="Write standalone HTML Observatory dashboard")
+    obs_p.set_defaults(func=_cmd_observatory)
+
+    demo_p = subparsers.add_parser(
+        "demo",
+        help="Run a quick offline demo without external MCP servers or API keys.",
+    )
+    demo_p.add_argument("--html", default=None, help="Optional HTML dashboard output file")
+    demo_p.set_defaults(func=_cmd_demo)
 
     return parser
 
