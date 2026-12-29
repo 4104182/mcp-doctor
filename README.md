@@ -47,6 +47,8 @@ Teams commit `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.roo/mcp.json
 
 ## Installation
 
+*(PyPI package name: `mcp-doctor-cli` via [publish.yml](.github/workflows/publish.yml); CLI command: `mcp-doctor`)*
+
 Install directly from the `v0.3.0` GitHub Release:
 
 ```bash
