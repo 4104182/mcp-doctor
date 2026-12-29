@@ -11,7 +11,10 @@ from mcp_doctor.observatory import (
 from mcp_doctor.probe import (
     SUPPORTED_PROTOCOL_VERSIONS,
     ProbeLimits,
+    ProbeProtocolError,
+    StdioMCPSession,
     estimate_tokens,
+    open_stdio_session,
     probe_stdio_server,
 )
 from mcp_doctor.rules import audit_servers, audit_workspace, mask_secret
@@ -22,9 +25,11 @@ __all__ = [
     "KNOWN_CONFIG_LAYOUTS",
     "ObservatoryEntry",
     "ProbeLimits",
+    "ProbeProtocolError",
     "ProbeResult",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "ServerSpec",
+    "StdioMCPSession",
     "__version__",
     "audit_servers",
     "audit_workspace",
@@ -32,6 +37,7 @@ __all__ = [
     "estimate_tokens",
     "load_config_file",
     "mask_secret",
+    "open_stdio_session",
     "probe_stdio_server",
     "render_observatory_html",
     "run_observatory",

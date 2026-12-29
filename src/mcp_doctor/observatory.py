@@ -128,7 +128,7 @@ def run_observatory(
 ) -> list[ObservatoryEntry]:
     """Execute live compatibility checks across all reference MCP fixture profiles."""
     eff_limits = limits or ProbeLimits(
-        timeout_seconds=0.35,
+        timeout_seconds=1.5,
         max_output_bytes=4096,
         max_line_bytes=2048,
         max_stderr_bytes=4096,

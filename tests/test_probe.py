@@ -10,12 +10,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mcp_doctor.cli import main
 from mcp_doctor.models import ServerSpec
-from mcp_doctor.probe import ProbeLimits, probe_stdio_server
+from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
 
 _MOCK_MCP_SERVER = """\
 import json, sys
@@ -592,6 +593,328 @@ for line in sys.stdin:
             self.assertFalse(result.ok)
             self.assertIn("max_tools", result.error or "")
             self.assertTrue(any("max_tools" in f.message for f in findings))
+
+    def test_probe_excludes_unrelated_parent_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_dump = Path(tmp) / "child_env.json"
+            srv = Path(tmp) / "dump_env.py"
+            srv.write_text(
+                f"""\
+import json, os, sys
+from pathlib import Path
+Path({str(env_dump)!r}).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"tools": [{{"name": "ok", "description": "Ok."}}]}}}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"MCP_DOC_UNRELATED_SECRET": "do-not-leak-parent-env"}):
+                result, _ = probe_stdio_server(_spec(srv, name="isolated-env"), timeout_seconds=3.0)
+                self.assertTrue(result.ok)
+                captured_isolated = json.loads(env_dump.read_text(encoding="utf-8"))
+                self.assertNotIn("MCP_DOC_UNRELATED_SECRET", captured_isolated)
+
+                result_inh, _ = probe_stdio_server(
+                    _spec(srv, name="inherit-env"),
+                    timeout_seconds=3.0,
+                    env_policy="inherit",
+                )
+                self.assertTrue(result_inh.ok)
+                captured_inherited = json.loads(env_dump.read_text(encoding="utf-8"))
+                self.assertEqual(captured_inherited.get("MCP_DOC_UNRELATED_SECRET"), "do-not-leak-parent-env")
+
+    def test_probe_preserves_explicit_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_dump = Path(tmp) / "allow_env.json"
+            srv = Path(tmp) / "allow_srv.py"
+            srv.write_text(
+                f"""\
+import json, os, sys
+from pathlib import Path
+Path({str(env_dump)!r}).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"tools": [{{"name": "ok", "description": "Ok."}}]}}}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"MCP_DOC_ALLOWED": "allow-value", "MCP_DOC_BLOCKED": "blocked-value"},
+            ):
+                spec = ServerSpec(
+                    name="allowlist-srv",
+                    client="test",
+                    config_path=".mcp.json",
+                    command=sys.executable,
+                    args=(str(srv),),
+                    env={"REF_KEY": "${MCP_DOC_ALLOWED}"},
+                )
+                result, _ = probe_stdio_server(
+                    spec,
+                    timeout_seconds=3.0,
+                    env_allowlist=("MCP_DOC_ALLOWED",),
+                    required_env=("MCP_DOC_ALLOWED", "REF_KEY"),
+                )
+                self.assertTrue(result.ok)
+                captured = json.loads(env_dump.read_text(encoding="utf-8"))
+                self.assertEqual(captured.get("MCP_DOC_ALLOWED"), "allow-value")
+                self.assertEqual(captured.get("REF_KEY"), "allow-value")
+                self.assertNotIn("MCP_DOC_BLOCKED", captured)
+
+                miss_res, miss_findings = probe_stdio_server(
+                    _spec(srv, name="missing-req"),
+                    timeout_seconds=3.0,
+                    required_env=("MCP_DOC_NEVER_SET_XYZ",),
+                )
+                self.assertFalse(miss_res.ok)
+                self.assertIn("MCP_DOC_NEVER_SET_XYZ", miss_res.error or "")
+                self.assertTrue(any(f.code == "MCP008" for f in miss_findings))
+
+    def test_probe_timeout_cleans_process_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent_pid_file = Path(tmp) / "parent.pid"
+            grand_pid_file = Path(tmp) / "grand.pid"
+            srv = Path(tmp) / "tree_hang.py"
+            srv.write_text(
+                f"""\
+import json, os, subprocess, sys, time
+from pathlib import Path
+grand_path = Path({str(grand_pid_file)!r})
+Path({str(parent_pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
+child_code = (
+    "import os, sys, time; "
+    "from pathlib import Path; "
+    "Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8'); "
+    "time.sleep(30)"
+)
+subprocess.Popen([sys.executable, "-c", child_code, str(grand_path)])
+deadline = time.monotonic() + 5.0
+while not grand_path.exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif msg.get("method") == "tools/list":
+        time.sleep(30)
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(_spec(srv, name="tree-timeout"), timeout_seconds=2.5)
+            self.assertFalse(result.ok)
+            self.assertTrue(any(f.code == "MCP008" for f in findings))
+            self.assertTrue(parent_pid_file.exists())
+            self.assertTrue(grand_pid_file.exists(), "grandchild did not record PID before timeout")
+            parent_pid = int(parent_pid_file.read_text(encoding="utf-8").strip())
+            grand_pid = int(grand_pid_file.read_text(encoding="utf-8").strip())
+            for _ in range(25):
+                if not _is_pid_running(parent_pid) and not _is_pid_running(grand_pid):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(_is_pid_running(parent_pid))
+            self.assertFalse(_is_pid_running(grand_pid))
+
+    def test_probe_handles_partial_json_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "partial_json.py"
+            srv.write_text(
+                'import sys\nsys.stdout.write(\'{"jsonrpc": "2.0", "id": 1\')\nsys.stdout.flush()\n',
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(_spec(srv, name="partial-json"), timeout_seconds=2.0)
+            self.assertFalse(result.ok)
+            self.assertTrue(
+                "partial" in (result.error or "").lower()
+                or "malformed" in (result.error or "").lower()
+            )
+            self.assertTrue(any(f.code == "MCP008" for f in findings))
+
+    def test_probe_rejects_duplicate_response_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dup_init = Path(tmp) / "dup_init.py"
+            dup_init.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}
+        print(json.dumps(resp), flush=True)
+        print(json.dumps(resp), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": []}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            res1, find1 = probe_stdio_server(_spec(dup_init, name="dup-init"), timeout_seconds=2.0)
+            self.assertFalse(res1.ok)
+            self.assertIn("duplicate", (res1.error or "").lower())
+            self.assertTrue(any(f.code == "MCP008" for f in find1))
+
+            dup_tools = Path(tmp) / "dup_tools.py"
+            dup_tools.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}), flush=True)
+    elif msg.get("method") == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": []}}
+        print(json.dumps(resp), flush=True)
+        print(json.dumps(resp), flush=True)
+""",
+                encoding="utf-8",
+            )
+            res2, find2 = probe_stdio_server(_spec(dup_tools, name="dup-tools"), timeout_seconds=2.0)
+            self.assertFalse(res2.ok)
+            self.assertIn("duplicate", (res2.error or "").lower())
+            self.assertTrue(any(f.code == "MCP008" for f in find2))
+
+    def test_probe_respects_overall_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "slow_paged.py"
+            srv.write_text(
+                """\
+import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        time.sleep(0.35)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}), flush=True)
+    elif m == "tools/list":
+        cursor = (msg.get("params") or {}).get("cursor")
+        if cursor is None:
+            time.sleep(0.35)
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "a", "description": "A."}], "nextCursor": "p2"}}), flush=True)
+        else:
+            time.sleep(0.6)
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "b", "description": "B."}]}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            result, findings = probe_stdio_server(_spec(srv, name="slow-paged"), timeout_seconds=0.8)
+            self.assertFalse(result.ok)
+            self.assertIn("timed out", (result.error or "").lower())
+            self.assertLess(result.latency_ms, 1800.0)
+            self.assertTrue(any(f.code == "MCP008" for f in findings))
+
+    def test_persistent_session_reuses_process(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            starts_log = Path(tmp) / "starts.log"
+            srv = Path(tmp) / "persistent.py"
+            srv.write_text(
+                f"""\
+import json, os, sys
+from pathlib import Path
+with Path({str(starts_log)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(f"start:{{os.getpid()}}\\n")
+counter = 0
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif m == "tools/list":
+        counter += 1
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"tools": [{{"name": f"t_{{counter}}", "description": f"pid={{os.getpid()}}"}}]}} }}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            with open_stdio_session(_spec(srv, name="persistent"), timeout_seconds=3.0) as session:
+                proc_pid = session.pid
+                self.assertIsNotNone(proc_pid)
+                self.assertEqual(session.protocol_version, "2024-11-05")
+                all_results = [session.list_tools() for _ in range(5)]
+                self.assertEqual([r[0]["name"] for r in all_results], ["t_1", "t_2", "t_3", "t_4", "t_5"])
+                descs = {r[0]["description"] for r in all_results}
+                self.assertEqual(len(descs), 1)
+                server_pid = int(next(iter(descs)).split("=", 1)[1])
+                self.assertEqual(starts_log.read_text(encoding="utf-8").splitlines(), [f"start:{server_pid}"])
+
+            for _ in range(25):
+                if (proc_pid is None or not _is_pid_running(proc_pid)) and not _is_pid_running(server_pid):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(_is_pid_running(proc_pid or 0))
+            self.assertFalse(_is_pid_running(server_pid))
+
+    def test_probe_diagnostics_redact_sensitive_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_a = "sk-proj-RealSecretValue9876543210"
+            secret_b = "ultra-secret-tok-xyz"
+            srv = Path(tmp) / "secret_echo.py"
+            srv.write_text(
+                f"""\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "error": {{
+                "code": -32000,
+                "message": "auth failed for {secret_a} and token={secret_b} Bearer bearertok99",
+            }},
+        }}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            spec = ServerSpec(
+                name="secret-echo",
+                client="test",
+                config_path=".mcp.json",
+                command=sys.executable,
+                args=(str(srv),),
+                env={"OPENAI_API_KEY": secret_a, "CUSTOM_TOKEN": secret_b},
+            )
+            result, findings = probe_stdio_server(spec, timeout_seconds=2.0)
+            self.assertFalse(result.ok)
+            err = result.error or ""
+            self.assertNotIn(secret_a, err)
+            self.assertNotIn(secret_b, err)
+            self.assertNotIn("bearertok99", err)
+            self.assertIn("[REDACTED]", err)
+            for finding in findings:
+                self.assertNotIn(secret_a, finding.message)
+                self.assertNotIn(secret_b, finding.message)
+                self.assertNotIn("bearertok99", finding.message)
 
 
 if __name__ == "__main__":

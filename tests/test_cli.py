@@ -3,10 +3,12 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -109,6 +111,47 @@ for line in sys.stdin:
             self.assertEqual(payload["summary"]["probes_failed"], 1)
             self.assertFalse(payload["probes"][0]["ok"])
             self.assertEqual(payload["probes"][0]["protocol_version"], "2024-11-05")
+
+    def test_cli_probe_respects_env_allowlist_and_inherit_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dump = root / "env.json"
+            srv = root / "srv.py"
+            srv.write_text(
+                f"""\
+import json, os, sys
+from pathlib import Path
+Path({str(dump)!r}).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+for line in sys.stdin:
+    msg = json.loads(line.strip())
+    if msg.get("method") == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"tools": [{{"name": "ok", "description": "Ok."}}]}}}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            (root / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {"s": {"command": sys.executable, "args": [str(srv)]}}}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ, {"MCP_CLI_ALLOW": "yes", "MCP_CLI_SECRET": "hidden"}
+            ):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc1 = main(
+                        ["check", str(root), "--no-binary-check", "--probe", "--env-allowlist", "MCP_CLI_ALLOW"]
+                    )
+                self.assertEqual(rc1, 0)
+                env1 = json.loads(dump.read_text(encoding="utf-8"))
+                self.assertEqual(env1.get("MCP_CLI_ALLOW"), "yes")
+                self.assertNotIn("MCP_CLI_SECRET", env1)
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc2 = main(["check", str(root), "--no-binary-check", "--probe", "--inherit-env"])
+                self.assertEqual(rc2, 0)
+                env2 = json.loads(dump.read_text(encoding="utf-8"))
+                self.assertEqual(env2.get("MCP_CLI_SECRET"), "hidden")
 
 
 if __name__ == "__main__":

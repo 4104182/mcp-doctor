@@ -168,7 +168,7 @@ flowchart LR
 
 - [Architecture Overview](docs/architecture.md) · [Design Decisions (ADRs)](docs/design-decisions.md) · [Failure Modes](docs/failure-modes.md) · [Limitations](docs/limitations.md) · [Sample HTML Observatory](docs/observatory.html)
 - **Zero runtime dependencies (`tomllib`, `json`, `subprocess`, `argparse`):** Installs cleanly in restricted CI runners and `uvx` without third-party dependency conflicts; TOML parsing assumes Python 3.11+ stdlib `tomllib` (`.codex/config.toml` falls back gracefully on 3.10 when omitted).
-- **Opt-in bounded live probing (`--probe` + `ProbeLimits`):** Static checks never execute configured MCP server binaries by default; server processes are spawned only when `--probe` is explicitly requested, using a staged `initialize` -> `notifications/initialized` -> paginated `tools/list` handshake with `ProbeLimits` byte/line/page/tool caps (`max_output_bytes`, `max_stderr_bytes`, `max_line_bytes`, `max_pages`, `max_tools`) and zero-orphan cleanup.
+- **Opt-in bounded live probing (`--probe` + `ProbeLimits` + `open_stdio_session`):** Static checks never execute configured MCP server binaries by default; server processes are spawned only when `--probe` is explicitly requested, using a minimal isolated environment by default (`--env-allowlist` / `--inherit-env`), redacted error diagnostics, a strict shared overall deadline across `initialize` -> `notifications/initialized` -> paginated `tools/list`, partial-JSON/duplicate-ID guards, persistent `StdioMCPSession` reuse (`open_stdio_session`), and `ProbeLimits` byte/line/page/tool caps with cross-platform process-tree cleanup.
 - **Mask-first credential reporting:** Detected tokens (`MCP003`) default to `[REDACTED]` (with opt-in `mode="partial"`) before formatting terminal, JSON, or GitHub Actions annotations.
 - **Scheduled & release macOS CI gate:** Runs Ubuntu/Windows across Python `3.10`–`3.13` on every PR and runs `macos-check.yml` weekly plus on releases/tags.
 
@@ -178,10 +178,12 @@ Measured locally on Python 3.12.10 (Windows 11) using [`benchmarks/run_probe_ben
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **27 passed in 13.38s** |
-| Cold-start / warm probe latency | **224.96 ms** cold median · **240.74 ms** warm median (`p95 351.07 ms`, **27.72 KiB** peak) |
-| 250-tool live `tools/list` manifest probe | **592.90 ms** (**353.63 KiB** peak, `8,383` estimated tokens) |
-| Timeout cleanup & flood-limit kill latency | **262.41 ms** timeout · **255.44 ms** flood (**22.05 KiB** peak, **0** orphan subprocesses) |
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **36 passed in 40.34s** (`0` resource/encoding warnings) |
+| Cold startup probe (`3` fresh spawns) | **783.71 ms** median |
+| Repeated fresh-process startups (`20` spawns) | **591.77 ms** median · `895.96 ms` nearest-rank `p95` (**29.69 KiB** peak) |
+| Persistent-session warm `tools/list` (`120` requests on `open_stdio_session`) | **5.15 ms** median · **6.157 ms** nearest-rank `p95` (**34.20 KiB** peak) |
+| 250-tool live `tools/list` manifest probe | **659.09 ms** (**350.43 KiB** peak, `8,383` estimated tokens) |
+| Process-tree timeout cleanup & flood-limit kill | **1816.98 ms** timeout (`1.8s` limit) · **669.88 ms** flood (**17.58 KiB** peak, **0** orphan processes) |
 | MCP Compatibility Observatory (`mcp-doctor observatory`) | **9 / 9** reference behaviors verified |
 
 ### Scan specific files (CI / pre-commit)

@@ -1,4 +1,4 @@
-"""Reproducible stdio probe resource, latency, memory, and orphan-PID benchmark."""
+"""Reproducible stdio probe cold-start, repeated-start, persistent warm-request, manifest, and cleanup benchmarks."""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import tracemalloc
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mcp_doctor.models import ServerSpec
-from mcp_doctor.probe import ProbeLimits, probe_stdio_server
+from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
 
 
 def _is_pid_running(pid: int) -> bool:
@@ -47,19 +48,39 @@ def _percentile(values: list[float], p: float) -> float:
 
 
 def run_benchmark() -> dict[str, object]:
-    """Measure cold-start, warm, large-manifest, timeout cleanup, and bounded flood behavior."""
+    """Measure cold startup, repeated startup, persistent warm requests (n>=100), large manifest, and cleanup."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         srv = root / "bench_server.py"
         srv.write_text(
             """\
-import json, os, sys, time
+import json, os, subprocess, sys, time
 mode = sys.argv[1]
 pid_file = sys.argv[2] if len(sys.argv) > 2 else ""
 if pid_file:
     with open(pid_file, "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
-if mode == "hang":
+if mode == "hang_tree":
+    grand_file = sys.argv[3] if len(sys.argv) > 3 else ""
+    child_code = (
+        "import os, sys, time; "
+        "from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8'); "
+        "time.sleep(20)"
+    )
+    subprocess.Popen([sys.executable, "-c", child_code, grand_file])
+    deadline = time.monotonic() + 5.0
+    while grand_file and not os.path.exists(grand_file) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        if msg.get("method") == "initialize":
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}), flush=True)
+        elif msg.get("method") == "tools/list":
+            time.sleep(20)
     time.sleep(20)
     sys.exit(0)
 if mode == "flood":
@@ -82,57 +103,115 @@ for line in sys.stdin:
             encoding="utf-8",
         )
 
-        # 1. Cold start latency (3 trials).
-        cold_ms = []
+        # 1. Cold startup probes (3 uncached process spawns).
+        cold_ms: list[float] = []
         for _ in range(3):
             res, _ = probe_stdio_server(
-                ServerSpec(name="cold", client="bench", config_path="bench", command=sys.executable, args=(str(srv), "ok", "", "5")),
+                ServerSpec(
+                    name="cold",
+                    client="bench",
+                    config_path="bench",
+                    command=sys.executable,
+                    args=(str(srv), "ok", "", "5"),
+                ),
                 limits=ProbeLimits(timeout_seconds=5.0),
             )
             cold_ms.append(res.latency_ms)
 
-        # 2. Warm repeated probes + peak memory.
+        # 2. Repeated fresh-process startups (20 spawns) + peak memory.
         tracemalloc.start()
-        warm_ms = []
-        for _ in range(8):
+        repeated_ms: list[float] = []
+        for _ in range(20):
             res, _ = probe_stdio_server(
-                ServerSpec(name="warm", client="bench", config_path="bench", command=sys.executable, args=(str(srv), "ok", "", "5")),
+                ServerSpec(
+                    name="repeated",
+                    client="bench",
+                    config_path="bench",
+                    command=sys.executable,
+                    args=(str(srv), "ok", "", "5"),
+                ),
                 limits=ProbeLimits(timeout_seconds=5.0),
             )
-            warm_ms.append(res.latency_ms)
+            repeated_ms.append(res.latency_ms)
+        _, repeated_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+
+        # 3. Persistent-session warm requests (120 calls >= 100 samples for p95) on one child PID.
+        warm_request_ms: list[float] = []
+        warm_spec = ServerSpec(
+            name="warm-session",
+            client="bench",
+            config_path="bench",
+            command=sys.executable,
+            args=(str(srv), "ok", "", "5"),
+        )
+        tracemalloc.start()
+        with open_stdio_session(warm_spec, timeout_seconds=5.0) as session:
+            session_pid = session.pid
+            # 5 warmup calls before timed samples.
+            for _ in range(5):
+                session.list_tools()
+            for _ in range(120):
+                t0 = time.perf_counter()
+                listed = session.list_tools()
+                warm_request_ms.append((time.perf_counter() - t0) * 1000.0)
+                if len(listed) != 5:
+                    raise RuntimeError(f"Expected 5 tools, got {len(listed)}")
         _, warm_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
-        # 3. Large manifest (250 tools).
+        # 4. Large manifest (250 tools).
         tracemalloc.start()
         large_res, _ = probe_stdio_server(
-            ServerSpec(name="large-250", client="bench", config_path="bench", command=sys.executable, args=(str(srv), "ok", "", "250")),
+            ServerSpec(
+                name="large-250",
+                client="bench",
+                config_path="bench",
+                command=sys.executable,
+                args=(str(srv), "ok", "", "250"),
+            ),
             limits=ProbeLimits(timeout_seconds=5.0, max_output_bytes=2_000_000, max_line_bytes=1_000_000),
             token_budget=50_000,
         )
         _, large_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
-        # 4. Timeout cleanup + orphan PID check (3 runs).
-        timeout_ms = []
+        # 5. Cleanup & process-tree orphan check (3 hang-tree timeouts + 1 flood limit + persistent session exit).
+        timeout_ms: list[float] = []
         orphan_count = 0
+        if session_pid is not None and _is_pid_running(session_pid):
+            orphan_count += 1
         for idx in range(3):
             pid_file = root / f"hang_{idx}.pid"
+            grand_file = root / f"grand_{idx}.pid"
             res, _ = probe_stdio_server(
-                ServerSpec(name="hang", client="bench", config_path="bench", command=sys.executable, args=(str(srv), "hang", str(pid_file))),
-                limits=ProbeLimits(timeout_seconds=0.25),
+                ServerSpec(
+                    name="hang-tree",
+                    client="bench",
+                    config_path="bench",
+                    command=sys.executable,
+                    args=(str(srv), "hang_tree", str(pid_file), str(grand_file)),
+                ),
+                limits=ProbeLimits(timeout_seconds=1.8),
             )
             timeout_ms.append(res.latency_ms)
-            if pid_file.exists():
-                pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if not pid_file.exists() or not grand_file.exists():
+                raise RuntimeError("Process-tree benchmark fixture did not record both PIDs before timeout")
+            for pf in (pid_file, grand_file):
+                pid = int(pf.read_text(encoding="utf-8").strip())
                 if _is_pid_running(pid):
                     orphan_count += 1
 
-        # 5. Flood termination under ProbeLimits.
         tracemalloc.start()
         flood_pid = root / "flood.pid"
         flood_res, _ = probe_stdio_server(
-            ServerSpec(name="flood", client="bench", config_path="bench", command=sys.executable, args=(str(srv), "flood", str(flood_pid))),
+            ServerSpec(
+                name="flood",
+                client="bench",
+                config_path="bench",
+                command=sys.executable,
+                args=(str(srv), "flood", str(flood_pid)),
+            ),
             limits=ProbeLimits(timeout_seconds=2.0, max_output_bytes=4096, max_line_bytes=2048),
         )
         _, flood_peak = tracemalloc.get_traced_memory()
@@ -142,17 +221,34 @@ for line in sys.stdin:
 
         return {
             "python": sys.version.split()[0],
-            "cold_start_median_ms": round(_percentile(cold_ms, 50), 2),
-            "warm_median_ms": round(_percentile(warm_ms, 50), 2),
-            "warm_p95_ms": round(_percentile(warm_ms, 95), 2),
-            "warm_peak_kib": round(warm_peak / 1024.0, 2),
-            "large_manifest_250_tools_ms": round(large_res.latency_ms, 2),
-            "large_manifest_estimated_tokens": large_res.estimated_tokens,
-            "large_manifest_peak_kib": round(large_peak / 1024.0, 2),
-            "timeout_cleanup_median_ms": round(_percentile(timeout_ms, 50), 2),
-            "flood_limit_latency_ms": round(flood_res.latency_ms, 2),
-            "flood_limit_peak_kib": round(flood_peak / 1024.0, 2),
-            "orphan_subprocesses": orphan_count,
+            "cold_startup": {
+                "samples": len(cold_ms),
+                "median_ms": round(_percentile(cold_ms, 50), 2),
+            },
+            "repeated_startup": {
+                "samples": len(repeated_ms),
+                "median_ms": round(_percentile(repeated_ms, 50), 2),
+                "p95_ms": round(_percentile(repeated_ms, 95), 2),
+                "peak_kib": round(repeated_peak / 1024.0, 2),
+            },
+            "warm_request": {
+                "samples": len(warm_request_ms),
+                "median_ms": round(_percentile(warm_request_ms, 50), 3),
+                "p95_ms": round(_percentile(warm_request_ms, 95), 3),
+                "peak_kib": round(warm_peak / 1024.0, 2),
+            },
+            "large_manifest": {
+                "tools": 250,
+                "latency_ms": round(large_res.latency_ms, 2),
+                "estimated_tokens": large_res.estimated_tokens,
+                "peak_kib": round(large_peak / 1024.0, 2),
+            },
+            "cleanup": {
+                "timeout_cleanup_median_ms": round(_percentile(timeout_ms, 50), 2),
+                "flood_limit_latency_ms": round(flood_res.latency_ms, 2),
+                "flood_limit_peak_kib": round(flood_peak / 1024.0, 2),
+                "orphan_subprocesses": orphan_count,
+            },
         }
 
 

@@ -92,6 +92,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     report = audit_workspace(root, files=files, check_binaries=not args.no_binary_check)
     if args.probe:
+        allowlist = tuple(
+            item.strip()
+            for raw in getattr(args, "env_allowlist", [])
+            for item in raw.split(",")
+            if item.strip()
+        )
         limits = ProbeLimits(
             timeout_seconds=args.timeout,
             max_output_bytes=args.max_output_bytes,
@@ -99,6 +105,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
             max_line_bytes=args.max_line_bytes,
             max_pages=args.max_pages,
             max_tools=args.max_tools,
+            env_policy="inherit" if getattr(args, "inherit_env", False) else "isolated",
+            env_allowlist=allowlist,
         )
         for server in report.servers:
             if server.command is None:
@@ -231,6 +239,17 @@ def build_parser() -> argparse.ArgumentParser:
         sub_parser.add_argument("--max-line-bytes", type=int, default=262_144, help="Max bytes per stdout/stderr line during --probe")
         sub_parser.add_argument("--max-pages", type=int, default=100, help="Max tools/list pagination pages during --probe")
         sub_parser.add_argument("--max-tools", type=int, default=10_000, help="Max tools allowed during --probe")
+        sub_parser.add_argument(
+            "--inherit-env",
+            action="store_true",
+            help="Inherit parent environment instead of minimal isolated baseline during --probe",
+        )
+        sub_parser.add_argument(
+            "--env-allowlist",
+            action="append",
+            default=[],
+            help="Parent env var name (or comma-separated list) explicitly forwarded during isolated --probe",
+        )
 
     obs_p = subparsers.add_parser(
         "observatory",

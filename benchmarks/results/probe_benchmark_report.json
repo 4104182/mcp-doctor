@@ -1,14 +1,31 @@
 {
   "python": "3.12.10",
-  "cold_start_median_ms": 224.96,
-  "warm_median_ms": 240.74,
-  "warm_p95_ms": 351.07,
-  "warm_peak_kib": 27.72,
-  "large_manifest_250_tools_ms": 592.9,
-  "large_manifest_estimated_tokens": 8383,
-  "large_manifest_peak_kib": 353.63,
-  "timeout_cleanup_median_ms": 262.41,
-  "flood_limit_latency_ms": 255.44,
-  "flood_limit_peak_kib": 22.05,
-  "orphan_subprocesses": 0
+  "cold_startup": {
+    "samples": 3,
+    "median_ms": 783.71
+  },
+  "repeated_startup": {
+    "samples": 20,
+    "median_ms": 591.77,
+    "p95_ms": 895.96,
+    "peak_kib": 29.69
+  },
+  "warm_request": {
+    "samples": 120,
+    "median_ms": 5.15,
+    "p95_ms": 6.157,
+    "peak_kib": 34.2
+  },
+  "large_manifest": {
+    "tools": 250,
+    "latency_ms": 659.09,
+    "estimated_tokens": 8383,
+    "peak_kib": 350.43
+  },
+  "cleanup": {
+    "timeout_cleanup_median_ms": 1816.98,
+    "flood_limit_latency_ms": 669.88,
+    "flood_limit_peak_kib": 17.58,
+    "orphan_subprocesses": 0
+  }
 }
