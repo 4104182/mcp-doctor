@@ -988,6 +988,11 @@ class StdioMCPSession:
                 )
             tools.extend(page_tools)
             next_cursor = result.get("nextCursor")
+            if next_cursor is not None and not isinstance(next_cursor, str):
+                raise ProbeProtocolError(
+                    "Malformed tools/list pagination cursor: "
+                    f"expected string or null, got {type(next_cursor).__name__}."
+                )
             if isinstance(next_cursor, str) and next_cursor:
                 if next_cursor in seen_cursors:
                     raise ProbeProtocolError(f"Duplicate pagination cursor: {next_cursor!r}")
@@ -1424,6 +1429,29 @@ def probe_stdio_server(
                         seen_tool_names.add(tname)
 
                 next_cursor = tools_result.get("nextCursor")
+                if next_cursor is not None and not isinstance(next_cursor, str):
+                    _cleanup_process(
+                        proc, stdout_thread, stderr_thread, state, grace_seconds=0.1
+                    )
+                    _emit_stdout_noise_if_needed()
+                    _, _, stderr_count = state.status()
+                    cursor_type = type(next_cursor).__name__
+                    return _failure(
+                        server,
+                        findings,
+                        message=(
+                            f"Server '{server.name}' returned a non-string tools/list "
+                            f"nextCursor (got {cursor_type}; expected string or null)."
+                        ),
+                        error=(
+                            "Malformed pagination cursor: "
+                            f"expected string or null, got {cursor_type}."
+                        ),
+                        stderr_count=stderr_count,
+                        t0=t0,
+                        sensitive_values=sensitive_values,
+                        protocol_version=proto_ver,
+                    )
                 if isinstance(next_cursor, str) and next_cursor:
                     if next_cursor in seen_cursors:
                         _cleanup_process(proc, stdout_thread, stderr_thread, state, grace_seconds=0.1)
