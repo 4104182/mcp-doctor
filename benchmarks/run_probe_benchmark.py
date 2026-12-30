@@ -118,26 +118,35 @@ for line in sys.stdin:
             )
             cold_ms.append(res.latency_ms)
 
-        # 2. Repeated fresh-process startups (20 spawns) + peak memory.
-        tracemalloc.start()
+        # 2. Repeated fresh-process startups (30 spawns) with PID tracking & memory check.
+        repeated_pids: list[Path] = []
         repeated_ms: list[float] = []
-        for _ in range(20):
+        tracemalloc.start()
+        for idx in range(30):
+            pf = root / f"rep_{idx}.pid"
+            repeated_pids.append(pf)
             res, _ = probe_stdio_server(
                 ServerSpec(
                     name="repeated",
                     client="bench",
                     config_path="bench",
                     command=sys.executable,
-                    args=(str(srv), "ok", "", "5"),
+                    args=(str(srv), "ok", str(pf), "5"),
                 ),
                 limits=ProbeLimits(timeout_seconds=5.0),
             )
+            if not res.ok:
+                raise RuntimeError(f"Repeated probe {idx} failed unexpectedly: {res.error}")
             repeated_ms.append(res.latency_ms)
-        _, repeated_peak = tracemalloc.get_traced_memory()
+            if idx == 9:
+                repeated_early_cur, _ = tracemalloc.get_traced_memory()
+        repeated_late_cur, repeated_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
-        # 3. Persistent-session warm requests (120 calls >= 100 samples for p95) on one child PID.
+        # 3. Persistent-session warm requests (1,000 calls) on one child PID.
         warm_request_ms: list[float] = []
+        warm_crashes = 0
+        warm_deadline_violations = 0
         warm_spec = ServerSpec(
             name="warm-session",
             client="bench",
@@ -148,16 +157,22 @@ for line in sys.stdin:
         tracemalloc.start()
         with open_stdio_session(warm_spec, timeout_seconds=5.0) as session:
             session_pid = session.pid
-            # 5 warmup calls before timed samples.
-            for _ in range(5):
+            for _ in range(10):
                 session.list_tools()
-            for _ in range(120):
+            warm_early_cur, _ = tracemalloc.get_traced_memory()
+            for idx in range(1000):
                 t0 = time.perf_counter()
-                listed = session.list_tools()
-                warm_request_ms.append((time.perf_counter() - t0) * 1000.0)
+                listed = session.list_tools(timeout_seconds=5.0)
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                if elapsed > 5000.0:
+                    warm_deadline_violations += 1
+                warm_request_ms.append(elapsed)
                 if len(listed) != 5:
+                    warm_crashes += 1
                     raise RuntimeError(f"Expected 5 tools, got {len(listed)}")
-        _, warm_peak = tracemalloc.get_traced_memory()
+                if idx == 199:
+                    warm_early_cur, _ = tracemalloc.get_traced_memory()
+        warm_late_cur, warm_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
         # 4. Large manifest (250 tools).
@@ -176,11 +191,14 @@ for line in sys.stdin:
         _, large_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
-        # 5. Cleanup & process-tree orphan check (3 hang-tree timeouts + 1 flood limit + persistent session exit).
+        # 5. Cleanup & process-tree orphan check (30 repeated + 3 hang-tree + 1 flood + session).
         timeout_ms: list[float] = []
         orphan_count = 0
         if session_pid is not None and _is_pid_running(session_pid):
             orphan_count += 1
+        for pf in repeated_pids:
+            if pf.exists() and _is_pid_running(int(pf.read_text(encoding="utf-8").strip())):
+                orphan_count += 1
         for idx in range(3):
             pid_file = root / f"hang_{idx}.pid"
             grand_file = root / f"grand_{idx}.pid"
@@ -230,12 +248,16 @@ for line in sys.stdin:
                 "median_ms": round(_percentile(repeated_ms, 50), 2),
                 "p95_ms": round(_percentile(repeated_ms, 95), 2),
                 "peak_kib": round(repeated_peak / 1024.0, 2),
+                "memory_growth_kib": round((repeated_late_cur - repeated_early_cur) / 1024.0, 2),
             },
             "warm_request": {
                 "samples": len(warm_request_ms),
                 "median_ms": round(_percentile(warm_request_ms, 50), 3),
                 "p95_ms": round(_percentile(warm_request_ms, 95), 3),
                 "peak_kib": round(warm_peak / 1024.0, 2),
+                "memory_growth_kib": round((warm_late_cur - warm_early_cur) / 1024.0, 2),
+                "unexpected_crashes": warm_crashes,
+                "deadline_violations": warm_deadline_violations,
             },
             "large_manifest": {
                 "tools": 250,

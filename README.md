@@ -174,16 +174,19 @@ flowchart LR
 
 ## Performance & Probe Benchmarks
 
-Measured locally on Python 3.12.10 (Windows 11) using [`benchmarks/run_probe_benchmark.py`](benchmarks/run_probe_benchmark.py):
+Measured locally on Python 3.12.10 (Windows 11) using [`benchmarks/run_probe_benchmark.py`](benchmarks/run_probe_benchmark.py) (raw report in [`benchmarks/results/probe_benchmark_report.json`](benchmarks/results/probe_benchmark_report.json)):
+
+- **Measurement methodology:** `cold_startup` (`3` uncached process spawns) and `repeated_startup` (`30` fresh process spawns) measure full subprocess spawn + MCP `initialize` + `tools/list` + teardown, whereas `warm_request` measures **`1,000`** consecutive `tools/list` RPCs over one persistent `open_stdio_session` (which eliminates OS process-creation variance).
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **36 passed in 40.34s** (`0` resource/encoding warnings) |
-| Cold startup probe (`3` fresh spawns) | **783.71 ms** median |
-| Repeated fresh-process startups (`20` spawns) | **591.77 ms** median · `895.96 ms` nearest-rank `p95` (**29.69 KiB** peak) |
-| Persistent-session warm `tools/list` (`120` requests on `open_stdio_session`) | **5.15 ms** median · **6.157 ms** nearest-rank `p95` (**34.20 KiB** peak) |
-| 250-tool live `tools/list` manifest probe | **659.09 ms** (**350.43 KiB** peak, `8,383` estimated tokens) |
-| Process-tree timeout cleanup & flood-limit kill | **1816.98 ms** timeout (`1.8s` limit) · **669.88 ms** flood (**17.58 KiB** peak, **0** orphan processes) |
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **41 passed in 18.54s** (`0` resource/encoding warnings) |
+| Cold startup probe (`3` fresh spawns) | **112.60 ms** median |
+| Repeated fresh-process startups (`30` spawns) | **101.68 ms** median · **128.65 ms** nearest-rank `p95` (**48.51 KiB** peak, `+17.12 KiB` traced delta) |
+| Persistent-session warm `tools/list` (`1,000` requests on `open_stdio_session`) | **1.498 ms** median · **1.859 ms** nearest-rank `p95` (**107.35 KiB** peak, **0** crashes, **0** deadline violations) |
+| 250-tool live `tools/list` manifest probe | **182.94 ms** (**351.03 KiB** peak, `8,383` estimated tokens) |
+| Process-tree timeout cleanup & flood-limit kill | **1809.80 ms** timeout (`1.8s` limit) · **159.71 ms** flood (**17.92 KiB** peak, **0** orphan processes) |
+| Cross-platform CI coverage | Ubuntu & Windows (`3.10`–`3.13`) on every PR via `ci.yml`; macOS weekly & release via `macos-check.yml` |
 | MCP Compatibility Observatory (`mcp-doctor observatory`) | **9 / 9** reference behaviors verified |
 
 ### Scan specific files (CI / pre-commit)

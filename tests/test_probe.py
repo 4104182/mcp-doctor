@@ -1,6 +1,7 @@
 """Unit tests for mcp_doctor.probe against live ephemeral stdio servers."""
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import io
 import json
@@ -915,6 +916,211 @@ for line in sys.stdin:
                 self.assertNotIn(secret_a, finding.message)
                 self.assertNotIn(secret_b, finding.message)
                 self.assertNotIn("bearertok99", finding.message)
+
+    def test_invalid_response_id_is_rejected(self) -> None:
+        """Responses must match the corresponding request."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_init = Path(tmp) / "bad_init_id.py"
+            bad_init.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 999,
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}},
+        }), flush=True)
+""",
+                encoding="utf-8",
+            )
+            t0 = time.perf_counter()
+            res1, find1 = probe_stdio_server(_spec(bad_init, name="bad-init-id"), timeout_seconds=4.0)
+            elapsed1 = time.perf_counter() - t0
+            self.assertFalse(res1.ok)
+            self.assertIn("unexpected", (res1.error or "").lower())
+            self.assertLess(elapsed1, 2.0)
+            self.assertTrue(any(f.code == "MCP008" for f in find1))
+
+            bad_tools = Path(tmp) / "bad_tools_id.py"
+            bad_tools.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}},
+        }), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": "wrong-id",
+            "result": {"tools": []},
+        }), flush=True)
+""",
+                encoding="utf-8",
+            )
+            t1 = time.perf_counter()
+            res2, find2 = probe_stdio_server(_spec(bad_tools, name="bad-tools-id"), timeout_seconds=4.0)
+            elapsed2 = time.perf_counter() - t1
+            self.assertFalse(res2.ok)
+            self.assertIn("unexpected", (res2.error or "").lower())
+            self.assertLess(elapsed2, 2.0)
+            self.assertTrue(any(f.code == "MCP008" for f in find2))
+
+    def test_duplicate_tool_names_across_pages_emits_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "dup_tools_pages.py"
+            srv.write_text(
+                """\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}},
+        }), flush=True)
+    elif m == "tools/list":
+        cursor = (msg.get("params") or {}).get("cursor")
+        if cursor is None:
+            res = {"tools": [{"name": "shared_tool", "description": "Page 1."}], "nextCursor": "p2"}
+        else:
+            res = {"tools": [{"name": "shared_tool", "description": "Page 2."}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            res, findings = probe_stdio_server(_spec(srv, name="dup-tool-pages"), timeout_seconds=3.0)
+            self.assertTrue(res.ok)
+            self.assertTrue(
+                any(
+                    f.code == "MCP008"
+                    and f.severity == "warning"
+                    and "duplicate tool name" in f.message.lower()
+                    and "shared_tool" in f.message
+                    for f in findings
+                )
+            )
+
+    def test_concurrent_probes_keep_results_isolated(self) -> None:
+        """Diagnostics cannot leak between independent probes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            srv_a = root / "srv_a.py"
+            srv_b = root / "srv_b.py"
+            hang = root / "hang.py"
+            for idx, path in enumerate((srv_a, srv_b), start=1):
+                path.write_text(
+                    f"""\
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}}}}}), flush=True)
+    elif m == "tools/list":
+        tools = [{{"name": f"tool_srv{idx}_{{j}}", "description": "Desc."}} for j in range({idx})]
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"tools": tools}}}}), flush=True)
+""",
+                    encoding="utf-8",
+                )
+            hang.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+
+            specs = [
+                (_spec(srv_a, name="srv-a"), 3.0),
+                (_spec(srv_b, name="srv-b"), 3.0),
+                (_spec(hang, name="srv-hang"), 0.35),
+                (_spec(srv_a, name="srv-a-2"), 3.0),
+            ]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [pool.submit(probe_stdio_server, spec, timeout_seconds=t) for spec, t in specs]
+                outcomes = [f.result() for f in futures]
+
+            (res_a, f_a), (res_b, f_b), (res_h, f_h), (res_a2, f_a2) = outcomes
+            self.assertTrue(res_a.ok)
+            self.assertEqual(res_a.tool_count, 1)
+            self.assertEqual(f_a, [])
+
+            self.assertTrue(res_b.ok)
+            self.assertEqual(res_b.tool_count, 2)
+            self.assertEqual(f_b, [])
+
+            self.assertFalse(res_h.ok)
+            self.assertTrue(all(f.server == "srv-hang" for f in f_h))
+
+            self.assertTrue(res_a2.ok)
+            self.assertEqual(res_a2.tool_count, 1)
+            self.assertEqual(f_a2, [])
+
+    def test_repeated_probe_leaves_no_orphan_processes(self) -> None:
+        """Repeated execution must release all child processes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_dir = root / "pids"
+            pid_dir.mkdir()
+            srv = root / "rec_pid.py"
+            srv.write_text(
+                """\
+import json, os, sys, time
+from pathlib import Path
+mode = sys.argv[1]
+pid_file = Path(sys.argv[2])
+pid_file.write_text(str(os.getpid()), encoding="utf-8")
+if mode == "hang":
+    time.sleep(20)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "ok", "description": "Ok."}]}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            pids: list[int] = []
+            for idx in range(10):
+                mode = "hang" if idx % 3 == 0 else "ok"
+                pf = pid_dir / f"run_{idx}.pid"
+                res, _ = probe_stdio_server(
+                    _spec(srv, mode, str(pf), name=f"rep-{idx}"),
+                    timeout_seconds=0.4 if mode == "hang" else 3.0,
+                )
+                self.assertEqual(res.ok, mode == "ok")
+                self.assertTrue(pf.exists())
+                pids.append(int(pf.read_text(encoding="utf-8").strip()))
+
+            for pid in pids:
+                for _ in range(20):
+                    if not _is_pid_running(pid):
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(_is_pid_running(pid), f"Orphan child PID {pid} still alive")
+
+    def test_global_deadline_across_handshake_and_pagination(self) -> None:
+        """All protocol stages share one execution deadline."""
+        self.test_probe_respects_overall_deadline()
 
 
 if __name__ == "__main__":

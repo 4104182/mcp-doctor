@@ -321,6 +321,8 @@ class _ReadOutcome:
     noisy_stdout: int
     malformed_json: int
     duplicate_id: Any | None = None
+    unexpected_id_seen: bool = False
+    unexpected_id: Any | None = None
 
 
 def _read_jsonrpc_response(
@@ -366,11 +368,28 @@ def _read_jsonrpc_response(
             continue
         if _is_response_message(msg):
             resp_id = msg["id"]
+            if not isinstance(resp_id, int | str) or isinstance(resp_id, bool):
+                return _ReadOutcome(
+                    None,
+                    False,
+                    noisy_stdout,
+                    malformed_json,
+                    unexpected_id_seen=True,
+                    unexpected_id=resp_id,
+                )
             if resp_id in seen_ids:
                 return _ReadOutcome(None, False, noisy_stdout, malformed_json, duplicate_id=resp_id)
             seen_ids.add(resp_id)
-            if resp_id == expected_id:
-                return _ReadOutcome(msg, False, noisy_stdout, malformed_json)
+            if resp_id != expected_id:
+                return _ReadOutcome(
+                    None,
+                    False,
+                    noisy_stdout,
+                    malformed_json,
+                    unexpected_id_seen=True,
+                    unexpected_id=resp_id,
+                )
+            return _ReadOutcome(msg, False, noisy_stdout, malformed_json)
 
 
 def _drain_queued_duplicate_check(
@@ -402,6 +421,8 @@ def _drain_queued_duplicate_check(
             continue
         if _is_response_message(msg):
             resp_id = msg["id"]
+            if not isinstance(resp_id, int | str) or isinstance(resp_id, bool):
+                continue
             if resp_id in seen_response_ids:
                 return resp_id, noisy, malformed
             seen_response_ids.add(resp_id)
@@ -710,6 +731,15 @@ def _perform_handshake(
     if outcome.duplicate_id is not None:
         return None, {}, noisy_stdout, malformed_json, f"Duplicate JSON-RPC response id: {outcome.duplicate_id!r}"
 
+    if outcome.unexpected_id_seen:
+        return (
+            None,
+            {},
+            noisy_stdout,
+            malformed_json,
+            f"Unexpected JSON-RPC response id: {outcome.unexpected_id!r} (expected 1)",
+        )
+
     if outcome.timed_out:
         return (
             None,
@@ -909,6 +939,10 @@ class StdioMCPSession:
             raise ProbeProtocolError(f"Resource limit exceeded ({limit_name}): {limit_reason}")
         if outcome.duplicate_id is not None:
             raise ProbeProtocolError(f"Duplicate JSON-RPC response id: {outcome.duplicate_id!r}")
+        if outcome.unexpected_id_seen:
+            raise ProbeProtocolError(
+                f"Unexpected JSON-RPC response id: {outcome.unexpected_id!r} (expected {req_id!r})"
+            )
         if outcome.timed_out:
             raise ProbeProtocolError(f"Timed out after {eff_timeout:.1f}s waiting for {method}.")
         if outcome.response is None:
@@ -1150,6 +1184,8 @@ def probe_stdio_server(
 
     proto_ver: str | None = None
     tools: list[dict[str, Any]] = []
+    seen_tool_names: set[str] = set()
+    duplicate_tool_names: list[str] = []
 
     try:
         # Stage 1 & 2: initialize handshake + notifications/initialized within overall deadline.
@@ -1265,6 +1301,27 @@ def probe_stdio_server(
                         protocol_version=proto_ver,
                     )
 
+                if outcome.unexpected_id_seen:
+                    _cleanup_process(proc, stdout_thread, stderr_thread, state, grace_seconds=0.05)
+                    _emit_stdout_noise_if_needed()
+                    _, _, stderr_count = state.status()
+                    return _failure(
+                        server,
+                        findings,
+                        message=(
+                            f"Server '{server.name}' emitted unexpected JSON-RPC response id "
+                            f"{outcome.unexpected_id!r} (expected {req_id!r})."
+                        ),
+                        error=(
+                            f"Unexpected JSON-RPC response id: {outcome.unexpected_id!r} "
+                            f"(expected {req_id!r})"
+                        ),
+                        stderr_count=stderr_count,
+                        t0=t0,
+                        sensitive_values=sensitive_values,
+                        protocol_version=proto_ver,
+                    )
+
                 if outcome.timed_out:
                     _cleanup_process(
                         proc, stdout_thread, stderr_thread, state, grace_seconds=0.0, force=True
@@ -1359,6 +1416,12 @@ def probe_stdio_server(
                         protocol_version=proto_ver,
                     )
                 tools.extend(page_tools)
+                for tool_obj in page_tools:
+                    tname = tool_obj.get("name")
+                    if isinstance(tname, str) and tname:
+                        if tname in seen_tool_names and tname not in duplicate_tool_names:
+                            duplicate_tool_names.append(tname)
+                        seen_tool_names.add(tname)
 
                 next_cursor = tools_result.get("nextCursor")
                 if isinstance(next_cursor, str) and next_cursor:
@@ -1468,6 +1531,21 @@ def probe_stdio_server(
                 message=(
                     f"Server '{server.name}' exposes {len(missing_desc)} tool(s) without "
                     f"descriptions: {', '.join(missing_desc)}."
+                ),
+                file=server.config_path,
+                line=server.line,
+                server=server.name,
+            )
+        )
+
+    if duplicate_tool_names:
+        findings.append(
+            Finding(
+                code="MCP008",
+                severity="warning",
+                message=(
+                    f"Server '{server.name}' returned duplicate tool name(s) across "
+                    f"tools/list: {', '.join(duplicate_tool_names)}."
                 ),
                 file=server.config_path,
                 line=server.line,
