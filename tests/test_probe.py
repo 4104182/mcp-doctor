@@ -1,23 +1,28 @@
 """Unit tests for mcp_doctor.probe against live ephemeral stdio servers."""
 
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mcp_doctor.cli import main
 from mcp_doctor.models import ServerSpec
-from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
+from mcp_doctor.probe import (
+    ProbeLimits,
+    ProbeProtocolError,
+    open_stdio_session,
+    probe_stdio_server,
+)
 
 _MOCK_MCP_SERVER = """\
 import json, sys
@@ -56,6 +61,39 @@ for line in sys.stdin:
         ]
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}), flush=True)
 """
+_CURSOR_MCP_SERVER = """\
+import json, sys
+
+cursor_mode = sys.argv[1]
+cursor_value = json.loads(sys.argv[2])
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "cursor-test", "version": "1.0"},
+            },
+        }), flush=True)
+    elif method == "tools/list":
+        cursor = (msg.get("params") or {}).get("cursor")
+        if cursor == "page-2":
+            result = {"tools": [{"name": "tool_b", "description": "Second page."}]}
+        else:
+            result = {"tools": [{"name": "tool_a", "description": "First page."}]}
+            if cursor_mode == "value":
+                result["nextCursor"] = cursor_value
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"""
+
 
 
 def _is_pid_running(pid: int) -> bool:
@@ -388,6 +426,68 @@ for line in sys.stdin:
             self.assertEqual(result.protocol_version, "2025-06-18")
             self.assertEqual(result.tool_count, 3)
             self.assertEqual(findings, [])
+
+    def test_stdio_rejects_non_string_next_cursor_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "bad_cursor.py"
+            srv.write_text(_CURSOR_MCP_SERVER, encoding="utf-8")
+
+            for value in (123, True, [], {"page": 2}):
+                with self.subTest(cursor=value):
+                    result, findings = probe_stdio_server(
+                        _spec(srv, "value", json.dumps(value), name="bad-cursor"),
+                        timeout_seconds=3.0,
+                    )
+                    self.assertFalse(result.ok)
+                    self.assertIn(
+                        f"expected string or null, got {type(value).__name__}",
+                        result.error or "",
+                    )
+                    self.assertTrue(any(f.code == "MCP008" for f in findings))
+
+    def test_live_session_rejects_non_string_next_cursor_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "bad_cursor.py"
+            srv.write_text(_CURSOR_MCP_SERVER, encoding="utf-8")
+
+            for value in (123, True, [], {"page": 2}):
+                with self.subTest(cursor=value), open_stdio_session(
+                    _spec(srv, "value", json.dumps(value), name="bad-cursor"),
+                    timeout_seconds=3.0,
+                ) as session:
+                    with self.assertRaisesRegex(
+                        ProbeProtocolError,
+                        f"expected string or null, got {type(value).__name__}",
+                    ):
+                        session.list_tools()
+
+    def test_both_tools_list_paths_keep_valid_cursor_termination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp) / "valid_cursor.py"
+            srv.write_text(_CURSOR_MCP_SERVER, encoding="utf-8")
+
+            cases = (
+                ("omit", None, 1),
+                ("value", None, 1),
+                ("value", "", 1),
+                ("value", "page-2", 2),
+            )
+            for mode, value, expected_count in cases:
+                with self.subTest(mode=mode, cursor=value):
+                    args = (mode, json.dumps(value))
+                    with open_stdio_session(
+                        _spec(srv, *args, name="valid-cursor"),
+                        timeout_seconds=3.0,
+                    ) as session:
+                        self.assertEqual(len(session.list_tools()), expected_count)
+
+                    result, findings = probe_stdio_server(
+                        _spec(srv, *args, name="valid-cursor"),
+                        timeout_seconds=3.0,
+                    )
+                    self.assertTrue(result.ok, result.error)
+                    self.assertEqual(result.tool_count, expected_count)
+                    self.assertEqual(findings, [])
 
     def test_probe_timeout_cleans_up_child_process(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
