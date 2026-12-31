@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-probe-doctor"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency auditor, linter, and live handshake/token-budget probe for MCP server configs."
 readme = "README.md"
 license = {text = "MIT"}

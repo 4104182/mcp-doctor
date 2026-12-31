@@ -4,6 +4,19 @@ All notable changes to `mcp-doctor` are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Changed
+- **Modular probe architecture**: split `probe.py` into single-responsibility modules while preserving the full public API: `limits.py` (deadlines, env policy, byte budgets), `diagnostics.py` (error classification and redaction), `process.py` (child lifecycle and orphan tree cleanup), `transport.py` (stdio queues and JSON-RPC framing), `protocol.py` (handshake and message builders), `pagination.py` (shared paginated `tools/list` cursor checks), and `probe.py` (public orchestration facade).
+- **Benchmark terminal-outcome accounting (`benchmarks/run_probe_benchmark.py`)**: every attempted warm request receives exactly one terminal outcome (`successful_requests`, `timeouts`, `process_crashes`, `protocol_errors`, or `incorrect_tool_counts`) with `success_rate` and `latency_ms` (`p50`, `p95`, `p99`), without conflating tool-count mismatches with process crashes or aborting report generation.
+
+### Added
+- Unit tests verifying modular boundaries and benchmark outcome accounting (`tests/test_benchmark_and_modules.py`).
+
+### Fixed
+- Reject non-string, non-null `tools/list` `nextCursor` values in both persistent sessions and one-shot probes (#5, @drex11137-bot).
+- Reject unexpected JSON-RPC response IDs and flag duplicate tool names across paginated results (carried forward from `main` since `v0.3.0`).
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

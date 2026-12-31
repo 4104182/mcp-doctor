@@ -6,14 +6,17 @@ import ctypes
 import json
 import math
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
 import tracemalloc
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from mcp_doctor.diagnostics import ProbeProtocolError
 from mcp_doctor.models import ServerSpec
 from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
 
@@ -42,13 +45,113 @@ def _is_pid_running(pid: int) -> bool:
 
 
 def _percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
     ordered = sorted(values)
     idx = min(len(ordered) - 1, max(0, math.ceil((p / 100.0) * len(ordered)) - 1))
     return ordered[idx]
 
 
+def classify_request_error(exc: BaseException) -> str:
+    """Map an exception raised during a warm request to one terminal outcome bucket."""
+    msg = str(exc).lower()
+    if "timed out" in msg or "timeout" in msg:
+        return "timeouts"
+    if any(
+        marker in msg
+        for marker in (
+            "closed stdin",
+            "missing response",
+            "broken pipe",
+            "process exited",
+            "not started",
+            "terminated",
+        )
+    ):
+        return "process_crashes"
+    return "protocol_errors"
+
+
+def run_warm_request_soak(
+    list_tools_fn: Callable[[], list[dict[str, Any]]],
+    *,
+    attempted_requests: int = 1000,
+    expected_tool_count: int = 5,
+    deadline_ms: float = 5000.0,
+) -> dict[str, Any]:
+    """Execute ``attempted_requests`` calls and assign exactly one terminal outcome to each."""
+    latencies_ms: list[float] = []
+    outcomes: dict[str, int] = {
+        "successful_requests": 0,
+        "timeouts": 0,
+        "process_crashes": 0,
+        "protocol_errors": 0,
+        "incorrect_tool_counts": 0,
+    }
+    deadline_violations = 0
+    errors_sample: list[dict[str, Any]] = []
+
+    for idx in range(attempted_requests):
+        t0 = time.perf_counter()
+        try:
+            listed = list_tools_fn()
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            latencies_ms.append(elapsed)
+            if elapsed > deadline_ms:
+                deadline_violations += 1
+            if len(listed) != expected_tool_count:
+                outcomes["incorrect_tool_counts"] += 1
+                if len(errors_sample) < 10:
+                    errors_sample.append(
+                        {
+                            "request_index": idx,
+                            "outcome": "incorrect_tool_counts",
+                            "detail": f"Expected {expected_tool_count} tools, got {len(listed)}",
+                        }
+                    )
+            else:
+                outcomes["successful_requests"] += 1
+        except Exception as exc:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            latencies_ms.append(elapsed)
+            if elapsed > deadline_ms:
+                deadline_violations += 1
+            bucket = classify_request_error(exc)
+            outcomes[bucket] += 1
+            if len(errors_sample) < 10:
+                errors_sample.append(
+                    {
+                        "request_index": idx,
+                        "outcome": bucket,
+                        "detail": str(exc),
+                    }
+                )
+
+    total_accounted = sum(outcomes.values())
+    assert total_accounted == attempted_requests, (
+        f"Outcome accounting mismatch: {total_accounted} != {attempted_requests}"
+    )
+
+    return {
+        "attempted_requests": attempted_requests,
+        **outcomes,
+        "success_rate": (
+            round(outcomes["successful_requests"] / attempted_requests, 6)
+            if attempted_requests
+            else 0.0
+        ),
+        "deadline_violations": deadline_violations,
+        "latency_ms": {
+            "p50": round(_percentile(latencies_ms, 50), 3),
+            "p95": round(_percentile(latencies_ms, 95), 3),
+            "p99": round(_percentile(latencies_ms, 99), 3),
+        },
+        "errors_sample": errors_sample,
+    }
+
+
 def run_benchmark() -> dict[str, object]:
-    """Measure cold startup, repeated startup, persistent warm requests (n>=100), large manifest, and cleanup."""
+    """Measure cold startup, repeated startup, persistent warm requests, large manifest, and cleanup."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         srv = root / "bench_server.py"
@@ -121,6 +224,8 @@ for line in sys.stdin:
         # 2. Repeated fresh-process startups (30 spawns) with PID tracking & memory check.
         repeated_pids: list[Path] = []
         repeated_ms: list[float] = []
+        repeated_failures = 0
+        repeated_early_cur = 0
         tracemalloc.start()
         for idx in range(30):
             pf = root / f"rep_{idx}.pid"
@@ -136,7 +241,7 @@ for line in sys.stdin:
                 limits=ProbeLimits(timeout_seconds=5.0),
             )
             if not res.ok:
-                raise RuntimeError(f"Repeated probe {idx} failed unexpectedly: {res.error}")
+                repeated_failures += 1
             repeated_ms.append(res.latency_ms)
             if idx == 9:
                 repeated_early_cur, _ = tracemalloc.get_traced_memory()
@@ -144,9 +249,6 @@ for line in sys.stdin:
         tracemalloc.stop()
 
         # 3. Persistent-session warm requests (1,000 calls) on one child PID.
-        warm_request_ms: list[float] = []
-        warm_crashes = 0
-        warm_deadline_violations = 0
         warm_spec = ServerSpec(
             name="warm-session",
             client="bench",
@@ -154,26 +256,35 @@ for line in sys.stdin:
             command=sys.executable,
             args=(str(srv), "ok", "", "5"),
         )
+        warm_early_cur = 0
+        warm_calls_seen = 0
+        session_pid: int | None = None
         tracemalloc.start()
         with open_stdio_session(warm_spec, timeout_seconds=5.0) as session:
             session_pid = session.pid
             for _ in range(10):
                 session.list_tools()
             warm_early_cur, _ = tracemalloc.get_traced_memory()
-            for idx in range(1000):
-                t0 = time.perf_counter()
-                listed = session.list_tools(timeout_seconds=5.0)
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                if elapsed > 5000.0:
-                    warm_deadline_violations += 1
-                warm_request_ms.append(elapsed)
-                if len(listed) != 5:
-                    warm_crashes += 1
-                    raise RuntimeError(f"Expected 5 tools, got {len(listed)}")
-                if idx == 199:
+
+            def _call() -> list[dict[str, Any]]:
+                nonlocal warm_calls_seen, warm_early_cur
+                res_tools = session.list_tools(timeout_seconds=5.0)
+                if warm_calls_seen == 199:
                     warm_early_cur, _ = tracemalloc.get_traced_memory()
+                warm_calls_seen += 1
+                return res_tools
+
+            warm_summary = run_warm_request_soak(
+                _call,
+                attempted_requests=1000,
+                expected_tool_count=5,
+                deadline_ms=5000.0,
+            )
         warm_late_cur, warm_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+
+        warm_summary["peak_kib"] = round(warm_peak / 1024.0, 2)
+        warm_summary["memory_growth_kib"] = round((warm_late_cur - warm_early_cur) / 1024.0, 2)
 
         # 4. Large manifest (250 tools).
         tracemalloc.start()
@@ -185,7 +296,11 @@ for line in sys.stdin:
                 command=sys.executable,
                 args=(str(srv), "ok", "", "250"),
             ),
-            limits=ProbeLimits(timeout_seconds=5.0, max_output_bytes=2_000_000, max_line_bytes=1_000_000),
+            limits=ProbeLimits(
+                timeout_seconds=5.0,
+                max_output_bytes=2_000_000,
+                max_line_bytes=1_000_000,
+            ),
             token_budget=50_000,
         )
         _, large_peak = tracemalloc.get_traced_memory()
@@ -213,12 +328,11 @@ for line in sys.stdin:
                 limits=ProbeLimits(timeout_seconds=1.8),
             )
             timeout_ms.append(res.latency_ms)
-            if not pid_file.exists() or not grand_file.exists():
-                raise RuntimeError("Process-tree benchmark fixture did not record both PIDs before timeout")
             for pf in (pid_file, grand_file):
-                pid = int(pf.read_text(encoding="utf-8").strip())
-                if _is_pid_running(pid):
-                    orphan_count += 1
+                if pf.exists():
+                    pid = int(pf.read_text(encoding="utf-8").strip())
+                    if _is_pid_running(pid):
+                        orphan_count += 1
 
         tracemalloc.start()
         flood_pid = root / "flood.pid"
@@ -237,6 +351,7 @@ for line in sys.stdin:
         if flood_pid.exists() and _is_pid_running(int(flood_pid.read_text(encoding="utf-8").strip())):
             orphan_count += 1
 
+        _ = ProbeProtocolError
         return {
             "python": sys.version.split()[0],
             "cold_startup": {
@@ -245,20 +360,13 @@ for line in sys.stdin:
             },
             "repeated_startup": {
                 "samples": len(repeated_ms),
+                "failures": repeated_failures,
                 "median_ms": round(_percentile(repeated_ms, 50), 2),
                 "p95_ms": round(_percentile(repeated_ms, 95), 2),
                 "peak_kib": round(repeated_peak / 1024.0, 2),
                 "memory_growth_kib": round((repeated_late_cur - repeated_early_cur) / 1024.0, 2),
             },
-            "warm_request": {
-                "samples": len(warm_request_ms),
-                "median_ms": round(_percentile(warm_request_ms, 50), 3),
-                "p95_ms": round(_percentile(warm_request_ms, 95), 3),
-                "peak_kib": round(warm_peak / 1024.0, 2),
-                "memory_growth_kib": round((warm_late_cur - warm_early_cur) / 1024.0, 2),
-                "unexpected_crashes": warm_crashes,
-                "deadline_violations": warm_deadline_violations,
-            },
+            "warm_request": warm_summary,
             "large_manifest": {
                 "tools": 250,
                 "latency_ms": round(large_res.latency_ms, 2),

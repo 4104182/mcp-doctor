@@ -2,34 +2,44 @@
   "python": "3.12.10",
   "cold_startup": {
     "samples": 3,
-    "median_ms": 112.6
+    "median_ms": 353.66
   },
   "repeated_startup": {
     "samples": 30,
-    "median_ms": 101.68,
-    "p95_ms": 128.65,
-    "peak_kib": 48.51,
-    "memory_growth_kib": 17.12
+    "failures": 0,
+    "median_ms": 400.93,
+    "p95_ms": 479.76,
+    "peak_kib": 47.77,
+    "memory_growth_kib": 16.62
   },
   "warm_request": {
-    "samples": 1000,
-    "median_ms": 1.498,
-    "p95_ms": 1.859,
-    "peak_kib": 107.35,
-    "memory_growth_kib": 57.26,
-    "unexpected_crashes": 0,
-    "deadline_violations": 0
+    "attempted_requests": 1000,
+    "successful_requests": 1000,
+    "timeouts": 0,
+    "process_crashes": 0,
+    "protocol_errors": 0,
+    "incorrect_tool_counts": 0,
+    "success_rate": 1.0,
+    "deadline_violations": 0,
+    "latency_ms": {
+      "p50": 5.005,
+      "p95": 6.009,
+      "p99": 7.345
+    },
+    "errors_sample": [],
+    "peak_kib": 114.38,
+    "memory_growth_kib": 25.15
   },
   "large_manifest": {
     "tools": 250,
-    "latency_ms": 182.94,
+    "latency_ms": 562.91,
     "estimated_tokens": 8383,
-    "peak_kib": 351.03
+    "peak_kib": 347.53
   },
   "cleanup": {
-    "timeout_cleanup_median_ms": 1809.8,
-    "flood_limit_latency_ms": 159.71,
-    "flood_limit_peak_kib": 17.92,
+    "timeout_cleanup_median_ms": 1818.62,
+    "flood_limit_latency_ms": 417.29,
+    "flood_limit_peak_kib": 17.64,
     "orphan_subprocesses": 0
   }
 }
