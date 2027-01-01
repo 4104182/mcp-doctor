@@ -22,6 +22,10 @@ KNOWN_CONFIG_LAYOUTS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+def _reject_json_constant(value: str) -> object:
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
 def _find_line_number(raw_text: str, needle: str) -> int:
     """Return 1-based line number of the first occurrence of key `needle`, else 1."""
     escaped = re.escape(needle)
@@ -245,7 +249,7 @@ def load_config_file(
     raw_text = config_path.read_text(encoding="utf-8", errors="replace")
 
     try:
-        data = _load_toml(raw_text) if fmt == "toml" else json.loads(raw_text)
+        data = _load_toml(raw_text) if fmt == "toml" else json.loads(raw_text, parse_constant=_reject_json_constant)
     except Exception as exc:
         return [], [
             Finding(
