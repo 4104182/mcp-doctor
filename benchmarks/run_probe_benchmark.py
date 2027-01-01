@@ -21,6 +21,16 @@ from mcp_doctor.models import ServerSpec
 from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
 
 
+def _read_pid_file(path: Path) -> int:
+    if path.is_symlink():
+        raise OSError(f"refusing symlink pid file: {path}")
+    with path.open("rb") as _pf:
+        raw = _pf.read(65)
+    if len(raw) > 64:
+        raise ValueError(f"pid file exceeds 64 bytes: {path}")
+    return int(raw.decode("utf-8").strip())
+
+
 def _is_pid_running(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -312,7 +322,7 @@ for line in sys.stdin:
         if session_pid is not None and _is_pid_running(session_pid):
             orphan_count += 1
         for pf in repeated_pids:
-            if pf.exists() and _is_pid_running(int(pf.read_text(encoding="utf-8").strip())):
+            if pf.exists() and _is_pid_running(_read_pid_file(pf)):
                 orphan_count += 1
         for idx in range(3):
             pid_file = root / f"hang_{idx}.pid"
@@ -330,7 +340,7 @@ for line in sys.stdin:
             timeout_ms.append(res.latency_ms)
             for pf in (pid_file, grand_file):
                 if pf.exists():
-                    pid = int(pf.read_text(encoding="utf-8").strip())
+                    pid = _read_pid_file(pf)
                     if _is_pid_running(pid):
                         orphan_count += 1
 
@@ -348,7 +358,7 @@ for line in sys.stdin:
         )
         _, flood_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-        if flood_pid.exists() and _is_pid_running(int(flood_pid.read_text(encoding="utf-8").strip())):
+        if flood_pid.exists() and _is_pid_running(_read_pid_file(flood_pid)):
             orphan_count += 1
 
         _ = ProbeProtocolError

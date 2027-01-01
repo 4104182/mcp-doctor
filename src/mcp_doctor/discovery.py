@@ -233,6 +233,8 @@ def discover_config_files(root: Path) -> list[Path]:
     return found
 
 
+MAX_CONFIG_BYTES = 16 * 1024 * 1024
+
 def load_config_file(
     config_path: Path,
     root: Path | None = None,
@@ -246,7 +248,29 @@ def load_config_file(
             file_label = str(config_path)
 
     client, expected_key, fmt = _infer_layout(config_path, root=root)
-    raw_text = config_path.read_text(encoding="utf-8", errors="replace")
+    if config_path.is_symlink():
+        return [], [
+            Finding(
+                code="MCP001",
+                severity="error",
+                message="Refusing to read symlink config file",
+                file=file_label,
+                line=1,
+            )
+        ]
+    with config_path.open("rb") as _cf:
+        _raw_bytes = _cf.read(MAX_CONFIG_BYTES + 1)
+    if len(_raw_bytes) > MAX_CONFIG_BYTES:
+        return [], [
+            Finding(
+                code="MCP001",
+                severity="error",
+                message=f"Config file exceeds {MAX_CONFIG_BYTES} bytes",
+                file=file_label,
+                line=1,
+            )
+        ]
+    raw_text = _raw_bytes.decode("utf-8", errors="replace")
 
     try:
         data = _load_toml(raw_text) if fmt == "toml" else json.loads(raw_text, parse_constant=_reject_json_constant)
