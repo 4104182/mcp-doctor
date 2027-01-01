@@ -56,7 +56,13 @@ def _format_github_annotations(findings: list[Finding]) -> str:
             if item.severity == "error"
             else ("warning" if item.severity == "warning" else "notice")
         )
-        escaped_file = item.file.replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+        escaped_file = (
+            item.file.replace("%", "%25")
+            .replace("\r", "%0D")
+            .replace("\n", "%0A")
+            .replace(",", "%2C")
+            .replace(":", "%3A")
+        )
         msg = _escape_github_data(f"[{item.code}] {item.message}")
         lines.append(f"::{level} file={escaped_file},line={item.line}::{msg}")
     return "\n".join(lines)

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
+import stat
 import re
 import sys
 
@@ -248,18 +251,69 @@ def load_config_file(
             file_label = str(config_path)
 
     client, expected_key, fmt = _infer_layout(config_path, root=root)
-    if config_path.is_symlink():
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(config_path, flags)
+    except OSError as exc:
+        msg = (
+            "Refusing to read symlink config file"
+            if exc.errno == errno.ELOOP
+            else f"Cannot read config file: {exc.strerror or exc}"
+        )
         return [], [
             Finding(
                 code="MCP001",
                 severity="error",
-                message="Refusing to read symlink config file",
+                message=msg,
                 file=file_label,
                 line=1,
             )
         ]
-    with config_path.open("rb") as _cf:
-        _raw_bytes = _cf.read(MAX_CONFIG_BYTES + 1)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return [], [
+                Finding(
+                    code="MCP001",
+                    severity="error",
+                    message="Refusing to read non-regular config file",
+                    file=file_label,
+                    line=1,
+                )
+            ]
+        if st.st_size > MAX_CONFIG_BYTES:
+            return [], [
+                Finding(
+                    code="MCP001",
+                    severity="error",
+                    message=f"Config file exceeds {MAX_CONFIG_BYTES} bytes",
+                    file=file_label,
+                    line=1,
+                )
+            ]
+        with os.fdopen(fd, "rb", closefd=False) as _cf:
+            _raw_bytes = _cf.read(MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        return [], [
+            Finding(
+                code="MCP001",
+                severity="error",
+                message=f"Cannot read config file: {exc.strerror or exc}",
+                file=file_label,
+                line=1,
+            )
+        ]
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     if len(_raw_bytes) > MAX_CONFIG_BYTES:
         return [], [
             Finding(
