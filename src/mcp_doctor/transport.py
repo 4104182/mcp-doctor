@@ -106,7 +106,7 @@ def _send_message(proc: subprocess.Popen[bytes], message: dict[str, Any]) -> boo
     if proc.stdin is None:
         return False
     try:
-        proc.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        proc.stdin.write((json.dumps(message, allow_nan=False) + "\n").encode("utf-8"))
         proc.stdin.flush()
     except (BrokenPipeError, OSError, ValueError):
         return False

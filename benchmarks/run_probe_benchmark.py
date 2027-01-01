@@ -386,5 +386,5 @@ if __name__ == "__main__":
     results = run_benchmark()
     out_path = Path(__file__).resolve().parent / "results" / "probe_benchmark_report.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(results, indent=2))
+    out_path.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    print(json.dumps(results, indent=2, allow_nan=False))

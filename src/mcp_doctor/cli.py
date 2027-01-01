@@ -121,7 +121,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     fmt = _resolve_format(args)
     if fmt == "json":
-        print(json.dumps(report.to_dict(), indent=2))
+        print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
     elif fmt == "github":
         annotations = _format_github_annotations(report.findings)
         if annotations:
@@ -139,7 +139,7 @@ def _cmd_observatory(args: argparse.Namespace) -> int:
         html_path = Path(args.html)
         html_path.write_text(render_observatory_html(entries), encoding="utf-8")
     if getattr(args, "json", False):
-        print(json.dumps({"profiles": [e.to_dict() for e in entries]}, indent=2))
+        print(json.dumps({"profiles": [e.to_dict() for e in entries]}, indent=2, allow_nan=False))
     else:
         print(format_observatory_text(entries))
         if getattr(args, "html", None):
