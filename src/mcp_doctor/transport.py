@@ -12,6 +12,10 @@ from typing import IO, Any
 from mcp_doctor.limits import ProbeLimits, _ProbeResourceState
 
 
+def _reject_json_constant(value: str) -> object:
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
 @dataclass(slots=True)
 class _ReadOutcome:
     response: dict[str, Any] | None
@@ -149,8 +153,8 @@ def _read_jsonrpc_response(
         if not stripped:
             continue
         try:
-            msg = json.loads(stripped)
-        except json.JSONDecodeError:
+            msg = json.loads(stripped, parse_constant=_reject_json_constant)
+        except ValueError:
             noisy_stdout += 1
             if stripped.startswith(("{", "[")):
                 malformed_json += 1
@@ -202,8 +206,8 @@ def _drain_queued_duplicate_check(
         if not stripped:
             continue
         try:
-            msg = json.loads(stripped)
-        except json.JSONDecodeError:
+            msg = json.loads(stripped, parse_constant=_reject_json_constant)
+        except ValueError:
             noisy += 1
             if stripped.startswith(("{", "[")):
                 malformed += 1
