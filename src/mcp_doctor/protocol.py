@@ -46,7 +46,7 @@ def _build_tools_list_request(req_id: int, cursor: str | None = None) -> dict[st
 
 def estimate_tokens(payload: Any) -> int:
     """Estimate LLM prompt token overhead (~4 characters per token) for a JSON payload."""
-    serialized = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    serialized = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return max(1, (len(serialized) + 3) // 4) if payload else 0
 
 
