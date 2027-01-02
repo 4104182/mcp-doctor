@@ -28,6 +28,7 @@ _SECRET_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 _SENSITIVE_KEY_PARTS = ("SECRET", "TOKEN", "KEY", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL")
 _PLACEHOLDER_MARKERS = ("example", "placeholder", "changeme", "your_", "your-", "<your", "dummy")
 _ENV_REF_PATTERN = re.compile(r"^\$\{?(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}?$")
+_BEARER_PREFIX_RE = re.compile(r"(?i)^bearer\s+")
 
 _NPX_PACKAGE_SPEC = re.compile(r"^(@[^/]+/[^@]+|[^@-][^@]*)$")
 _HOME_PATH_PATTERN = re.compile(
@@ -111,7 +112,7 @@ def _check_secrets(server: ServerSpec) -> list[Finding]:
             )
 
     for header, val in server.headers.items():
-        cleaned = val.removeprefix("Bearer ").strip()
+        cleaned = _BEARER_PREFIX_RE.sub("", val.strip()).strip()
         hit = _find_secret_in_text(cleaned)
         if hit or (
             header.lower() in ("authorization", "x-api-key")
