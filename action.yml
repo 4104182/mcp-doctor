@@ -28,17 +28,24 @@ runs:
   steps:
     - name: Install mcp-doctor
       shell: bash
-      run: python -m pip install --quiet --no-deps "${{ github.action_path }}"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python -m pip install --quiet --no-deps "$ACTION_PATH"
 
     - name: Run mcp-doctor audit
       shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_TOKEN_BUDGET: ${{ inputs.token-budget }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_PROBE: ${{ inputs.probe }}
       run: |
         set -euo pipefail
-        args=(check "${{ inputs.path }}" --format github --no-binary-check --token-budget "${{ inputs.token-budget }}")
-        if [ "${{ inputs.strict }}" = "true" ]; then
+        args=(check "$INPUT_PATH" --format github --no-binary-check --token-budget "$INPUT_TOKEN_BUDGET")
+        if [ "$INPUT_STRICT" = "true" ]; then
           args+=(--strict)
         fi
-        if [ "${{ inputs.probe }}" = "true" ]; then
+        if [ "$INPUT_PROBE" = "true" ]; then
           args+=(--probe)
         fi
         mcp-doctor "${args[@]}"
