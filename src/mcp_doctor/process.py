@@ -19,7 +19,7 @@ def _close_stream(stream: IO[bytes] | None) -> None:
         return
     try:
         stream.close()
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
