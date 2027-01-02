@@ -65,6 +65,9 @@ def _perform_handshake(
         return None, {}, 0, 0, f"Timed out after {effective_timeout:.1f}s before MCP initialize."
 
     if not _send_message(proc, _build_initialize_request(1)):
+        limit_name, limit_reason, _ = state.status()
+        if limit_name is not None and limit_reason is not None:
+            return None, {}, 0, 0, f"Resource limit exceeded ({limit_name}): {limit_reason}"
         return None, {}, 0, 0, "Initialize failed: stdin closed before request could be written."
 
     outcome = _read_jsonrpc_response(stdout_q, 1, deadline, state, seen_response_ids)
