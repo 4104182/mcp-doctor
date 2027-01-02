@@ -154,7 +154,7 @@ class StdioMCPSession:
             self.capabilities = capabilities
             self.handshake_latency_ms = (time.perf_counter() - t0) * 1000
             return self
-        except Exception:
+        except BaseException:
             self.close()
             raise
 
