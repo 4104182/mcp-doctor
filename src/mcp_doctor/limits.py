@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import re
@@ -100,6 +101,8 @@ def _resolve_limits(
 
 
 def _effective_timeout(timeout_seconds: float) -> float:
+    if isinstance(timeout_seconds, bool) or not math.isfinite(timeout_seconds):
+        raise ValueError(f"timeout_seconds must be a finite number, got {timeout_seconds!r}")
     return max(0.05, timeout_seconds)
 
 
