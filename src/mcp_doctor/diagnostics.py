@@ -11,6 +11,7 @@ from mcp_doctor.models import Finding, ProbeResult, ServerSpec
 from mcp_doctor.rules import _SECRET_RULES, _SENSITIVE_KEY_PARTS
 
 _BEARER_RE = re.compile(r"(?i)\b(bearer\s+)([^\s\"',;]+)")
+_BEARER_PREFIX_RE = re.compile(r"(?i)^bearer\s+")
 _KV_SECRET_RE = re.compile(
     r"(?i)\b((?:password|passwd|secret|token|api_key|apikey|authorization)\s*[=:]\s*)([^\s\"',;&]+)"
 )
@@ -21,7 +22,7 @@ class ProbeProtocolError(RuntimeError):
 
 
 def _collect_sensitive_values(server: ServerSpec, env: dict[str, str]) -> tuple[str, ...]:
-    """Collect literal secret values from server/probe env so diagnostics can redact them."""
+    """Collect literal secret values from server env/headers and probe env so diagnostics can redact them."""
     candidates: set[str] = set()
     for mapping in (server.env, env):
         for key, val in mapping.items():
@@ -32,6 +33,18 @@ def _collect_sensitive_values(server: ServerSpec, env: dict[str, str]) -> tuple[
             upper = key.upper()
             if any(part in upper for part in _SENSITIVE_KEY_PARTS):
                 candidates.add(val)
+    for header, val in server.headers.items():
+        if not val:
+            continue
+        cleaned = _BEARER_PREFIX_RE.sub("", val.strip()).strip()
+        if len(cleaned) < 4 or _ENV_PLACEHOLDER_RE.fullmatch(cleaned):
+            continue
+        upper = header.upper()
+        if header.lower() in ("authorization", "x-api-key") or any(
+            part in upper for part in _SENSITIVE_KEY_PARTS
+        ):
+            candidates.add(val)
+            candidates.add(cleaned)
     return tuple(sorted(candidates, key=len, reverse=True))
 
 
