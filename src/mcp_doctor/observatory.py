@@ -151,7 +151,7 @@ def run_observatory(
             err_lower = (res.error or "").lower()
 
             init_status = "Fail" if ("initialize" in err_lower or "protocolversion" in err_lower or "timed out" in err_lower or "limit" in err_lower) else "Pass"
-            if profile == "spec-2024-11-05" or res.ok:
+            if res.ok:
                 init_status = "Pass"
             tool_status = "Pass" if res.ok else ("Rejected" if ("tools/list" in err_lower or "stdout" in err_lower) else "N/A")
             if profile == "spec-2025-11-25-paginated":
