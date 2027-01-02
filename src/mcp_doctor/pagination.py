@@ -47,6 +47,10 @@ def collect_tools_paginated_session(
             raise ProbeProtocolError(f"Timed out after {effective_timeout:.1f}s during tools/list.")
         params: dict[str, Any] = {"cursor": cursor} if cursor is not None else {}
         result = request_fn("tools/list", params, timeout_seconds=remaining)
+        if not isinstance(result, dict):
+            raise ProbeProtocolError(
+                "Malformed tools/list result: expected object with 'tools' list."
+            )
         raw_tools = result.get("tools")
         if not isinstance(raw_tools, list):
             raise ProbeProtocolError("Malformed tools/list result: expected 'tools' list.")
