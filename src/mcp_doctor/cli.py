@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -16,6 +17,28 @@ from mcp_doctor.observatory import (
 )
 from mcp_doctor.probe import ProbeLimits, probe_stdio_server
 from mcp_doctor.rules import audit_servers, audit_workspace
+
+
+def _positive_float(raw: str) -> float:
+    """Parse a positive finite float CLI argument."""
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive finite number")
+    return value
+
+
+def _positive_int(raw: str) -> int:
+    """Parse a positive integer CLI argument."""
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
 
 
 def _format_text_report(report: AuditReport) -> str:
@@ -203,10 +226,10 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     check_p.add_argument("--no-binary-check", action="store_true", help="Skip checking if commands exist on PATH")
     check_p.add_argument("--probe", action="store_true", help="Run opt-in live stdio initialize + tools/list probe")
-    check_p.add_argument("--timeout", type=float, default=5.0, help="Timeout per probed stdio server in seconds")
+    check_p.add_argument("--timeout", type=_positive_float, default=5.0, help="Timeout per probed stdio server in seconds")
     check_p.add_argument(
         "--token-budget",
-        type=int,
+        type=_positive_int,
         default=4000,
         help="Warn if a probed server's tool schemas exceed this token estimate",
     )
@@ -228,8 +251,8 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     scan_p.add_argument("--no-binary-check", action="store_true", help="Skip checking if commands exist on PATH")
     scan_p.add_argument("--probe", action="store_true", help="Run opt-in live stdio initialize + tools/list probe")
-    scan_p.add_argument("--timeout", type=float, default=5.0, help="Timeout per probed stdio server in seconds")
-    scan_p.add_argument("--token-budget", type=int, default=4000, help="Warn if tool schemas exceed token estimate")
+    scan_p.add_argument("--timeout", type=_positive_float, default=5.0, help="Timeout per probed stdio server in seconds")
+    scan_p.add_argument("--token-budget", type=_positive_int, default=4000, help="Warn if tool schemas exceed token estimate")
     scan_p.add_argument("--json", action="store_true", help="Output JSON report")
     scan_p.add_argument(
         "--format",
@@ -240,11 +263,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.set_defaults(func=_cmd_check)
 
     for sub_parser in (check_p, scan_p):
-        sub_parser.add_argument("--max-output-bytes", type=int, default=1_048_576, help="Max total stdout bytes during --probe")
-        sub_parser.add_argument("--max-stderr-bytes", type=int, default=65_536, help="Max stderr bytes during --probe")
-        sub_parser.add_argument("--max-line-bytes", type=int, default=262_144, help="Max bytes per stdout/stderr line during --probe")
-        sub_parser.add_argument("--max-pages", type=int, default=100, help="Max tools/list pagination pages during --probe")
-        sub_parser.add_argument("--max-tools", type=int, default=10_000, help="Max tools allowed during --probe")
+        sub_parser.add_argument("--max-output-bytes", type=_positive_int, default=1_048_576, help="Max total stdout bytes during --probe")
+        sub_parser.add_argument("--max-stderr-bytes", type=_positive_int, default=65_536, help="Max stderr bytes during --probe")
+        sub_parser.add_argument("--max-line-bytes", type=_positive_int, default=262_144, help="Max bytes per stdout/stderr line during --probe")
+        sub_parser.add_argument("--max-pages", type=_positive_int, default=100, help="Max tools/list pagination pages during --probe")
+        sub_parser.add_argument("--max-tools", type=_positive_int, default=10_000, help="Max tools allowed during --probe")
         sub_parser.add_argument(
             "--inherit-env",
             action="store_true",
