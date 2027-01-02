@@ -11,9 +11,12 @@ jobs:
   build-and-attach:
     name: Build distributions and attach to GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
