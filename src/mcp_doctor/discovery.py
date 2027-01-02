@@ -226,11 +226,27 @@ def _normalize_entry(
     return spec, findings
 
 
+def _has_symlink_under_root(path: Path, root: Path) -> bool:
+    """Return True if `path` or any parent component strictly under `root` is a symlink."""
+    try:
+        rel_parts = path.relative_to(root).parts
+    except ValueError:
+        return path.is_symlink()
+    cur = root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def discover_config_files(root: Path) -> list[Path]:
     """Find all known project-level MCP configuration files under `root`."""
     found: list[Path] = []
     for rel_path, _, _, _ in KNOWN_CONFIG_LAYOUTS:
         candidate = root / rel_path
+        if _has_symlink_under_root(candidate, root):
+            continue
         if candidate.is_file():
             found.append(candidate)
     return found
@@ -251,6 +267,16 @@ def load_config_file(
             file_label = str(config_path)
 
     client, expected_key, fmt = _infer_layout(config_path, root=root)
+    if root is not None and _has_symlink_under_root(config_path, root):
+        return [], [
+            Finding(
+                code="MCP001",
+                severity="error",
+                message="Refusing to read symlink config file or parent directory",
+                file=file_label,
+                line=1,
+            )
+        ]
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NONBLOCK", 0)
