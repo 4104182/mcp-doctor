@@ -84,7 +84,10 @@ def _drain_stderr(
         return
     try:
         while not state.stop_event.is_set():
-            raw_line = stream.readline(limits.max_line_bytes + 1)
+            with state._lock:
+                remaining = limits.max_stderr_bytes - state.stderr_bytes
+            read_limit = min(limits.max_line_bytes, max(0, remaining)) + 1
+            raw_line = stream.readline(read_limit)
             if not raw_line:
                 break
             with state._lock:
