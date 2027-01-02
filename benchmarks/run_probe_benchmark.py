@@ -6,6 +6,7 @@ import ctypes
 import json
 import math
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -22,10 +23,22 @@ from mcp_doctor.probe import ProbeLimits, open_stdio_session, probe_stdio_server
 
 
 def _read_pid_file(path: Path) -> int:
-    if path.is_symlink():
-        raise OSError(f"refusing symlink pid file: {path}")
-    with path.open("rb") as _pf:
-        raw = _pf.read(65)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"refusing non-regular pid file: {path}")
+        stream = os.fdopen(fd, "rb", closefd=True)
+    except BaseException:
+        os.close(fd)
+        raise
+    with stream:
+        raw = stream.read(65)
     if len(raw) > 64:
         raise ValueError(f"pid file exceeds 64 bytes: {path}")
     return int(raw.decode("utf-8").strip())
