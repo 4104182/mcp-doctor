@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 
@@ -67,7 +68,7 @@ class ProbeResult:
             "estimated_tokens": self.estimated_tokens,
             "missing_descriptions": list(self.missing_descriptions),
             "stderr_lines": self.stderr_lines,
-            "latency_ms": round(self.latency_ms, 2),
+            "latency_ms": round(self.latency_ms, 2) if math.isfinite(self.latency_ms) else 0.0,
             "error": self.error,
             "protocol_version": self.protocol_version,
         }
